@@ -1,0 +1,2 @@
+import { NextResponse } from 'next/server'; import { cookies } from 'next/headers'; import { db } from '@/lib/db'; import { hash } from '@/lib/security';
+export async function POST(){const jar=await cookies();const token=jar.get('atcrm_session')?.value;if(token)await db.session.deleteMany({where:{tokenHash:hash(token)}});const r=NextResponse.json({success:true});r.cookies.delete('atcrm_session');return r;}

@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wholesale Printing &amp; Machinery CRM</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { background:#F9F9FA; color:#18181B; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .kanban-col-drop { outline: 2px dashed #C1232B; outline-offset: -2px; }
+  </style>
+</head>
+<body class="min-h-screen w-full">
+  <div id="app"></div>
+  <div id="modal-root"></div>
+
+  <script>
+    const THEME = { primary: '#C1232B', palette: ['#C1232B', '#27727B', '#E87C25', '#849B24', '#2680C0', '#FE8463'] };
+    const LEAD_STAGES = ['New Enquiry','Contacted','Requirement Understood','Product Demonstration / Details Shared','Quotation Sent','Negotiation','Follow-up Pending','Won / Converted','On Hold','Lost'];
+    const TEMP_BADGES = { Hot:{bg:'#FEE2E2',fg:'#991B1B',dot:'#DC2626'}, Warm:{bg:'#FEF3C7',fg:'#92400E',dot:'#D97706'}, Cold:{bg:'#DCEAFE',fg:'#1D4ED8',dot:'#2563EB'} };
+    const FU_STYLES = { Overdue:{bg:'#FEE2E2',fg:'#991B1B',border:'#FCA5A5'}, Today:{bg:'#FFEDD5',fg:'#9A3412',border:'#FDBA74'}, Upcoming:{bg:'#DCFCE7',fg:'#166534',border:'#86EFAC'}, Completed:{bg:'#E4E7EC',fg:'#374151',border:'#D1D5DB'} };
+
+    let state = {
+      token: localStorage.getItem('crm_token') || '',
+      stage: localStorage.getItem('crm_token') ? 'loading' : 'login', // login | change_password | pending_device | loading | authenticated
+      pendingUser: null,
+      pendingMsg: '',
+      loginError: '',
+      pwError: '',
+      data: null,
+      activeTab: 'dashboard',
+      searchQuery: '',
+      salespersonFilter: 'All',
+      tempFilter: 'All',
+      fuFilter: 'All',
+      fuSearch: '',
+      fuDatePreset: 'All Time',
+      fuCustomStart: '2026-12-01',
+      fuCustomEnd: '2026-12-31',
+      vipSubTab: 'inactive',
+      vipSearch: '',
+      vipSalesperson: 'All',
+      vipDatePreset: 'All Time',
+      vipCustomStart: '2026-09-01',
+      vipCustomEnd: '2026-12-31',
+      expandedSalesperson: null,
+      teamDatePreset: 'All Time',
+      teamCustomStart: '2026-09-01',
+      teamCustomEnd: '2026-12-31',
+      custDatePreset: 'All Time',
+      custCustomStart: '2026-09-01',
+      custCustomEnd: '2026-12-31',
+      selectedCustomerId: null,
+      adminSubTab: 'employees',
+      logsShowAll: false,
+      syncing: false,
+      draggedLead: null
+    };
+
+    function getDeviceInfo() {
+      const ua = navigator.userAgent || '';
+      const pf = navigator.platform || 'Unknown';
+      let browser = 'Browser';
+      if (ua.includes('Edg/')) browser = 'Edge';
+      else if (ua.includes('Chrome/')) browser = 'Chrome';
+      else if (ua.includes('Firefox/')) browser = 'Firefox';
+      else if (ua.includes('Safari/')) browser = 'Safari';
+      let os = 'Unknown OS';
+      if (ua.includes('Windows')) os = 'Windows';
+      else if (ua.includes('Mac OS')) os = 'macOS';
+      else if (ua.includes('Linux')) os = 'Linux';
+      else if (ua.includes('Android')) os = 'Android';
+      else if (ua.includes('iPhone') || ua.includes('iPad')) os = 'iOS';
+      const raw = `${pf}|${browser}|${os}|${screen.width}x${screen.height}`;
+      let h = 0;
+      for (let i = 0; i < raw.length; i++) { h = (h << 5) - h + raw.charCodeAt(i); h |= 0; }
+      return { fingerprint: 'FP-' + Math.abs(h).toString(16).toUpperCase().padStart(8, '0'), deviceName: `${os} · ${browser}`, browser, os };
+    }
+
+    const fmtINR = v => { const n = Number(v); return (v === null || v === undefined || v === '' || isNaN(n)) ? '₹0' : new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n); };
+    const fmtCompact = v => { const n = Number(v); if (v===null||v===undefined||v===''||isNaN(n)) return '₹0'; if (Math.abs(n)>=100000) return '₹'+(n/100000).toFixed(2)+'L'; if (Math.abs(n)>=1000) return '₹'+(n/1000).toFixed(1)+'K'; return fmtINR(n); };
+    const fmtDate = v => { if (!v || typeof v !== 'string') return '—'; const t = v.trim(); if (!t || t === '1899-12-30') return '—'; const p = t.split('-'); return (p.length === 3 && p[0].length === 4) ? `${p[2]}-${p[1]}-${p[0]}` : t; };
+    const esc = s => String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    const openWA = m => { if (m) window.open('https://wa.me/91' + String(m).replace(/\D/g, ''), '_blank'); };
+
+    
+    function loadCrm() {
+      const dev = getDeviceInfo();
+      google.script.run
+        .withSuccessHandler(res => {
+          if (!res || !res.success) {
+            localStorage.removeItem('crm_token');
+            state.token = '';
+            state.stage = 'login';
+            render();
+            return;
+          }
+          state.data = res;
+          state.stage = 'authenticated';
+          if (!state.selectedCustomerId && res.customers.length) state.selectedCustomerId = res.customers[0].id;
+          render();
+        })
+        .withFailureHandler(err => {
+          localStorage.removeItem('crm_token');
+          state.token = '';
+          state.stage = 'login';
+          state.loginError = 'Session could not load (' + (err && err.message ? err.message : 'Server error') + '). Please sign in again.';
+          render();
+        })
+        .getCrmData(state.token, dev.fingerprint);
+    }
+
+    function runServer(fn, args) {
+      state.syncing = true;
+      const el = document.getElementById('sync-pill');
+      if (el) el.style.display = 'inline-flex';
+      const dev = getDeviceInfo();
+      google.script.run.withSuccessHandler(res => {
+        state.syncing = false;
+        if (!res || !res.success) {
+          if (res && res.code === 'UNAUTHORIZED') {
+            localStorage.removeItem('crm_token');
+            state.stage = 'login';
+          } else if (res && res.message) {
+            alert(res.message);
+          }
+          render();
+          return;
+        }
+        state.data = res;
+        render();
+      }).withFailureHandler(err => {
+        state.syncing = false;
+        alert('Error: ' + err.message);
+        render();
+      })[fn](state.token, dev.fingerprint, ...args);
+    }
+
+    function updateSearch(key, inputEl) {
+      const pos = inputEl.selectionStart;
+      const id = inputEl.id;
+      state[key] = inputEl.value;
+      render();
+      const el = document.getElementById(id);
+      if (el) {
+       el.focus();
+       if (typeof pos === 'number') el.setSelectionRange(pos, pos);
+      }
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+      const dev = getDeviceInfo();
+
+      if (state.stage === 'loading') {
+        root.innerHTML = `<div class="min-h-screen flex items-center justify-center text-xs font-semibold text-zinc-500">Loading Secure CRM…</div>`;
+        return;
+      }
+
+      if (state.stage === 'login') {
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl border border-black/[0.08] shadow-xl w-full max-w-md p-6 space-y-5">
+              <div class="space-y-1">
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-widest text-zinc-500">
+                  <i data-lucide="lock" class="w-3.5 h-3.5 text-red-600"></i><span>Secure CRM Access</span>
+                </div>
+                <h1 class="text-2xl font-bold text-zinc-900">Wholesale Printing &amp; Machinery CRM</h1>
+                <p class="text-xs text-zinc-500">Sign in with your employee credentials. Device: <span class="font-mono">${esc(dev.fingerprint)}</span></p>
+              </div>
+              ${state.loginError ? `<div class="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-800">${esc(state.loginError)}</div>` : ''}
+              <form onsubmit="submitLogin(event)" class="space-y-3.5 text-xs">
+                <div><label class="block font-semibold text-zinc-700 mb-1">Username</label><input id="li-user" required placeholder="Enter username" class="w-full border border-zinc-200 rounded-xl px-3 py-2 outline-none focus:border-zinc-900" /></div>
+                <div><label class="block font-semibold text-zinc-700 mb-1">Password</label><input id="li-pass" type="password" required placeholder="Enter password" class="w-full border border-zinc-200 rounded-xl px-3 py-2 outline-none focus:border-zinc-900" /></div>
+                <button type="submit" style="background:#C1232B;color:#fff" class="w-full py-2.5 rounded-xl font-semibold text-xs shadow-xs hover:opacity-95">Sign In</button>
+              </form>
+            </div>
+          </div>`;
+        lucide.createIcons();
+        return;
+      }
+
+      if (state.stage === 'change_password') {
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl border border-black/[0.08] shadow-xl w-full max-w-md p-6 space-y-4">
+              <div class="space-y-1">
+                <div class="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-widest text-amber-700">
+                  <i data-lucide="key-round" class="w-3.5 h-3.5"></i><span>Password Update Required</span>
+                </div>
+                <h1 class="text-xl font-bold text-zinc-900">Set Your Personal Password</h1>
+                <p class="text-xs text-zinc-500">Welcome, ${esc(state.pendingUser?.fullName)}. Please set a new password (min 6 characters).</p>
+              </div>
+              ${state.pwError ? `<div class="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-800">${esc(state.pwError)}</div>` : ''}
+              <form onsubmit="submitPasswordChange(event)" class="space-y-3 text-xs">
+                <div><label class="block font-semibold mb-1">New Password</label><input id="cp-new" type="password" minlength="6" required class="w-full border border-zinc-200 rounded-xl px-3 py-2" /></div>
+                <div><label class="block font-semibold mb-1">Confirm Password</label><input id="cp-conf" type="password" minlength="6" required class="w-full border border-zinc-200 rounded-xl px-3 py-2" /></div>
+                <button type="submit" style="background:#C1232B;color:#fff" class="w-full py-2.5 rounded-xl font-semibold text-xs">Update Password &amp; Continue</button>
+              </form>
+            </div>
+          </div>`;
+        lucide.createIcons();
+        return;
+      }
+
+      if (state.stage === 'pending_device') {
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl border border-amber-200 shadow-xl w-full max-w-md p-6 space-y-4 text-center">
+              <div class="mx-auto w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center"><i data-lucide="smartphone" class="w-6 h-6"></i></div>
+              <h1 class="text-lg font-bold text-zinc-900">Device Approval Required</h1>
+              <p class="text-xs text-zinc-600 leading-relaxed">${esc(state.pendingMsg)}</p>
+              <div class="bg-zinc-50 rounded-xl p-3 text-[11px] text-zinc-500 font-mono">${esc(dev.fingerprint)} · ${esc(dev.deviceName)}</div>
+              <button onclick="backToLogin()" class="px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-semibold">Back to Login</button>
+            </div>
+          </div>`;
+        lucide.createIcons();
+        return;
+      }
+
+      const d = state.data;
+      const isSp = d.user.role === 'Salesperson';
+      
+      const activeFus = d.followUps.filter(f => isActiveFollowUp(f, d));
+      const overdueCnt = activeFus.filter(f => f.status === 'Overdue').length;
+      const todayCnt = activeFus.filter(f => f.status === 'Today').length;
+      
+
+      const tabs = isSp
+        ? [
+            { id: 'dashboard', label: 'Executive', icon: 'layout-dashboard' },
+            { id: 'pipeline', label: 'Lead Pipeline', icon: 'kanban' },
+            { id: 'followups', label: `Follow-ups (${overdueCnt + todayCnt})`, icon: 'bell-ring' },
+            { id: 'vip', label: 'VIP & Repeat', icon: 'crown' },
+            { id: 'customers', label: 'Customer 360°', icon: 'users' }
+          ]
+        : [
+            { id: 'dashboard', label: 'Executive', icon: 'layout-dashboard' },
+            { id: 'pipeline', label: 'Lead Pipeline', icon: 'kanban' },
+            { id: 'followups', label: `Follow-ups (${overdueCnt + todayCnt})`, icon: 'bell-ring' },
+            { id: 'team', label: 'Sales Team', icon: 'award' },
+            { id: 'vip', label: 'VIP & Repeat', icon: 'crown' },
+            { id: 'customers', label: 'Customer 360°', icon: 'users' },
+            { id: 'admin', label: 'Security & Admin', icon: 'shield' }
+          ];
+
+      const ctaLabel = state.activeTab === 'followups' ? 'Add Follow-up' : state.activeTab === 'customers' ? 'New Order' : 'Add Lead';
+
+      let html = `
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-5">
+          <header class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-5">
+            <div>
+              <div class="font-mono text-[11px] tracking-[0.12em] uppercase text-zinc-500 mb-1 flex flex-wrap items-center gap-2">
+                <span>WHOLESALE PRINTING &amp; MACHINERY CRM · ${new Date().toLocaleDateString('en-IN')}</span>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-sans font-semibold text-[10px]">${esc(d.user.fullName)} · ${esc(d.user.role)} · Active</span>
+                <span id="sync-pill" style="display:${state.syncing ? 'inline-flex' : 'none'}" class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-sans font-bold text-[10px]">Syncing…</span>
+                <button onclick="handleLogout()" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-200 hover:bg-zinc-300 text-zinc-800 font-sans font-semibold text-[10px]">
+                  <i data-lucide="log-out" class="w-3 h-3"></i>Logout
+                </button>
+              </div>
+              <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900">Commercial Operations &amp; Revenue Hub</h1>
+            </div>
+            <div class="flex items-center flex-nowrap shrink-0 gap-3 overflow-x-auto pb-1 lg:pb-0">
+              <nav class="inline-flex w-fit bg-black/[0.04] p-1 rounded-xl gap-1">
+                ${tabs.map(t => {
+                  const act = state.activeTab === t.id;
+                  return `<button onclick="switchTab('${t.id}')" style="${act ? 'background:#C1232B;color:#fff' : ''}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${act ? 'shadow-xs' : 'text-zinc-600 hover:text-zinc-900 hover:bg-white/60'}">
+                    <i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${t.label}</span>
+                  </button>`;
+                }).join('')}
+              </nav>
+              <button onclick="handlePrimaryCta()" style="background:#C1232B;color:#fff" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 shadow-xs hover:opacity-95">
+                <i data-lucide="plus" class="w-4 h-4"></i><span>${ctaLabel}</span>
+              </button>
+            </div>
+          </header>
+      `;
+
+      if (state.activeTab === 'dashboard') html += renderDashboard(d, isSp);
+      else if (state.activeTab === 'pipeline') html += renderPipeline(d, isSp);
+      else if (state.activeTab === 'followups') html += renderFollowUps(d, isSp);
+      else if (state.activeTab === 'team' && !isSp) html += renderTeam(d);
+      else if (state.activeTab === 'vip') html += renderVip(d, isSp);
+      else if (state.activeTab === 'customers') html += renderCustomers(d);
+      else if (state.activeTab === 'admin' && !isSp) html += renderAdmin(d);
+
+      html += `</div>`;
+      root.innerHTML = html;
+      lucide.createIcons();
+    }
+
+    function renderDashboard(d, isSp) {
+      if (isSp) {
+        const spCfg = d.settings.salespeopleList.find(s => s.name.toLowerCase() === (d.user.fullName || '').toLowerCase() || s.name.toLowerCase() === (d.user.username || '').toLowerCase());
+        const tgt = Number(spCfg?.target || d.user.monthlyTarget) || 0;
+        const activeTxns = d.transactions.filter(t => t.orderStatus !== 'Cancelled');
+        const wonLeads = d.leads.filter(l => (l.stage === 'Won / Converted' || l.conversionStatus === 'Converted') && !activeTxns.some(t => (l.mobile && t.mobile === l.mobile) || (l.customerName && t.customerName.toLowerCase() === l.customerName.toLowerCase())));
+        const totalOrdersCnt = activeTxns.length + wonLeads.length;
+        const ach = activeTxns.reduce((s, t) => s + (t.orderValue || 0), 0) + wonLeads.reduce((s, l) => s + (l.estValue || 0), 0);
+        const rem = Math.max(0, tgt - ach);
+        const pct = tgt > 0 ? Math.round((ach / tgt) * 100) : 0;
+        const aov = totalOrdersCnt ? ach / totalOrdersCnt : 0;
+        const refDate = d.ownerDash.activeEnd || '2026-12-09';
+        const daily = activeTxns.filter(t => t.date === refDate).reduce((s, t) => s + (t.orderValue || 0), 0) + wonLeads.filter(l => l.dateReceived === refDate).reduce((s, l) => s + (l.estValue || 0), 0);
+        const monthPref = refDate.slice(0, 7);
+        const monthly = activeTxns.filter(t => (t.date || '').startsWith(monthPref)).reduce((s, t) => s + (t.orderValue || 0), 0) + wonLeads.filter(l => (l.dateReceived || '').startsWith(monthPref)).reduce((s, l) => s + (l.estValue || 0), 0);
+        return `
+          <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-bold text-zinc-900">My Sales Target Tracker (${esc(d.user.fullName)})</h2>
+                <div class="text-xs text-zinc-500">Monthly Target: ${fmtINR(tgt)} · Achieved: ${fmtINR(ach)}</div>
+              </div>
+              <div class="flex items-center gap-2">
+                ${ach > tgt && tgt > 0 ? `<span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">Target Exceeded!</span>` : ''}
+                <span class="px-3 py-1 rounded-full bg-zinc-900 text-white text-xs font-bold tabular-nums">${pct}% Achieved</span>
+              </div>
+            </div>
+            <div class="h-3 bg-zinc-100 rounded-full overflow-hidden">
+              <div style="width:${Math.min(100, pct)}%;background:${ach > tgt ? '#16A34A' : '#C1232B'}" class="h-full rounded-full"></div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Monthly Target</div><div class="font-bold text-sm tabular-nums mt-0.5">${fmtINR(tgt)}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Total Achieved</div><div class="font-bold text-sm tabular-nums mt-0.5">${fmtINR(ach)}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Remaining Target</div><div class="font-bold text-sm tabular-nums mt-0.5">${fmtINR(rem)}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Customers Served</div><div class="font-bold text-sm tabular-nums mt-0.5">${d.customers.length}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Orders</div><div class="font-bold text-sm tabular-nums mt-0.5">${totalOrdersCnt}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Avg Order Value</div><div class="font-bold text-sm tabular-nums mt-0.5">${fmtINR(aov)}</div></div>
+              <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Daily / Monthly</div><div class="font-bold text-xs tabular-nums mt-0.5">${fmtCompact(daily)} / ${fmtCompact(monthly)}</div></div>
+            </div>
+          </div>`;
+      }
+
+      const maxRev = Math.max(...d.ownerDash.monthly.map(m => m.revenue), 1);
+      const maxSpRev = Math.max(...d.salespeoplePerf.map(s => s.revenue), 1);
+      return `
+        <div class="space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-black/[0.08] px-4 py-3 shadow-xs">
+            <div class="flex items-center gap-2 text-xs font-semibold text-zinc-700"><i data-lucide="calendar" class="w-4 h-4 text-zinc-500"></i><span>Dashboard Date Window:</span></div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                ${d.settings.datePresets.map(p => `<button onclick="runServer('updateDateFilter',['${esc(p)}',null,null])" style="${d.ownerDash.dateFilter===p?'background:#C1232B;color:#fff':''}" class="px-3 py-1 rounded-lg text-xs font-medium ${d.ownerDash.dateFilter===p?'':'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'}">${esc(p)}</button>`).join('')}
+              </div>
+              ${d.ownerDash.dateFilter === 'Custom Date Range' ? `
+                <div class="flex items-center gap-1.5 pl-2 border-l border-zinc-200">
+                  <input id="dash-start" type="date" value="${esc(d.ownerDash.customStart)}" class="text-xs border rounded-lg px-2 py-1" />
+                  <span class="text-xs text-zinc-400">to</span>
+                  <input id="dash-end" type="date" value="${esc(d.ownerDash.customEnd)}" class="text-xs border rounded-lg px-2 py-1" />
+                  <button onclick="runServer('updateDateFilter',['Custom Date Range',document.getElementById('dash-start').value,document.getElementById('dash-end').value])" class="px-2.5 py-1 rounded-lg bg-zinc-900 text-white text-xs font-semibold">Apply</button>
+                </div>` : ''}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs overflow-x-auto">
+            <h2 class="text-sm font-bold text-zinc-900 mb-3">Consolidated Sales Team Target Performance</h2>
+            <table class="w-full text-left border-collapse text-xs">
+              <thead><tr class="border-b border-zinc-200 text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">Salesperson</th><th class="py-2 pr-3 text-right">Monthly Target (₹)</th><th class="py-2 pr-3 text-right">Achieved (₹)</th><th class="py-2 pr-3 text-right">Pending (₹)</th><th class="py-2 text-right">Achievement %</th></tr></thead>
+              <tbody class="divide-y divide-zinc-100">
+                ${d.salespeoplePerf.map(sp => {
+                  const acct = d.adminData?.userAccounts?.find(u => u.fullName === sp.name || u.username === sp.name);
+                  const spCfg = d.settings.salespeopleList.find(s => s.name.toLowerCase() === sp.name.toLowerCase());
+                  const tgt = spCfg?.target || acct?.monthlyTarget || 0; 
+                  const pend = Math.max(0, tgt - sp.revenue);
+                  const pct = tgt > 0 ? Math.round((sp.revenue / tgt) * 100) : 0;
+                  return `<tr><td class="py-2 pr-3 font-semibold">${esc(sp.name)}</td><td class="py-2 pr-3 text-right tabular-nums">${fmtINR(tgt)}</td><td class="py-2 pr-3 text-right font-bold tabular-nums">${fmtINR(sp.revenue)}</td><td class="py-2 pr-3 text-right tabular-nums">${fmtINR(pend)}</td><td class="py-2 text-right font-bold tabular-nums"><span class="px-2 py-0.5 rounded-full text-[11px] ${pct>=100?'bg-emerald-100 text-emerald-800':'bg-zinc-100 text-zinc-800'}">${pct}%</span></td></tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            ${d.ownerDash.kpis.map((k, idx) => `
+              <div class="rounded-2xl border p-3.5 shadow-xs ${idx===0?'bg-zinc-900 text-white border-zinc-900':'bg-white text-zinc-900 border-black/[0.08]'}">
+                <div class="text-[11px] font-medium mb-1 ${idx===0?'text-zinc-300':'text-zinc-500'}">${esc(k.label)}</div>
+                <div class="text-xl font-bold tabular-nums tracking-tight">${k.isCurrency ? fmtINR(k.value) : Number(k.value||0).toLocaleString('en-IN')}</div>
+              </div>`).join('')}
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs">
+              <h2 class="text-sm font-bold text-zinc-900 mb-4">Monthly Revenue Trajectory (₹)</h2>
+              <div class="space-y-3">
+                ${d.ownerDash.monthly.map(m => `<div class="flex items-center gap-2.5"><div class="w-16 text-xs font-medium text-zinc-600 tabular-nums shrink-0">${fmtDate(m.month).slice(3)}</div><div class="flex-1 h-5 bg-zinc-100 rounded-full overflow-hidden"><div style="width:${m.revenue>0?Math.max(4,Math.round(m.revenue/maxRev*100)):0}%;background:#C1232B" class="h-full rounded-full"></div></div><div class="w-24 text-right text-xs font-semibold tabular-nums shrink-0">${fmtCompact(m.revenue)} (${m.orders})</div></div>`).join('')}
+              </div>
+            </div>
+            <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs">
+              <h2 class="text-sm font-bold text-zinc-900 mb-4">Category-Wise Sales Share</h2>
+              <div class="space-y-3.5">
+                ${d.categorySales.map((cat, idx) => `<div><div class="flex justify-between text-xs mb-1"><span class="font-semibold">${esc(cat.category)}</span><span class="font-bold tabular-nums">${fmtCompact(cat.revenue)} (${Math.round(cat.share*100)}%)</span></div><div class="h-2.5 bg-zinc-100 rounded-full overflow-hidden"><div style="width:${Math.round(cat.share*100)}%;background:${THEME.palette[idx%THEME.palette.length]}" class="h-full rounded-full"></div></div></div>`).join('')}
+              </div>
+            </div>
+            <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs">
+              <h2 class="text-sm font-bold text-zinc-900 mb-4">Salesperson Revenue (₹)</h2>
+              <div class="space-y-3">
+                ${d.salespeoplePerf.map((sp, idx) => `<div class="flex items-center gap-2.5"><div class="w-16 text-xs font-semibold truncate shrink-0">${esc(sp.name)}</div><div class="flex-1 h-5 bg-zinc-100 rounded-full overflow-hidden"><div style="width:${Math.max(6,Math.round(sp.revenue/maxSpRev*100))}%;background:${THEME.palette[idx%THEME.palette.length]}" class="h-full rounded-full"></div></div><div class="w-24 text-right text-xs font-bold tabular-nums shrink-0">${fmtCompact(sp.revenue)} (${sp.orders})</div></div>`).join('')}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function renderPipeline(d, isSp) {
+      const filtered = d.leads.filter(l => {
+        if (!isSp && state.salespersonFilter !== 'All' && l.salesperson !== state.salespersonFilter) return false;
+        if (state.tempFilter !== 'All' && l.temperature !== state.tempFilter) return false;
+        if (state.searchQuery) {
+          const q = state.searchQuery.toLowerCase();
+          if (!l.customerName.toLowerCase().includes(q) && !l.product.toLowerCase().includes(q) && !l.id.toLowerCase().includes(q)) return false;
+        }
+        return true;
+      });
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-black/[0.08] px-4 py-2.5 shadow-xs">
+            <div class="flex items-center gap-2 flex-1 min-w-[220px]"><i data-lucide="search" class="w-4 h-4 text-zinc-400"></i><input id="search-pipeline" value="${esc(state.searchQuery)}" oninput="updateSearch('searchQuery', this)" placeholder="Search leads…" class="w-full text-xs bg-transparent outline-none" /></div>
+            <div class="flex flex-wrap items-center gap-2">
+              ${!isSp ? `<select onchange="state.salespersonFilter=this.value;render()" class="text-xs font-medium bg-zinc-100 border border-zinc-200 rounded-lg px-2.5 py-1.5"><option value="All">All Salespeople</option>${d.settings.salespeople.map(s=>`<option value="${esc(s)}" ${state.salespersonFilter===s?'selected':''}>${esc(s)}</option>`).join('')}</select>` : ''}
+              <div class="inline-flex bg-zinc-100 p-0.5 rounded-lg">${['All','Hot','Warm','Cold'].map(t=>`<button onclick="state.tempFilter='${t}';render()" class="px-2.5 py-1 rounded-md text-xs font-medium ${state.tempFilter===t?'bg-white shadow-xs':''}">${t}</button>`).join('')}</div>
+            </div>
+          </div>
+          <div class="flex gap-3.5 overflow-x-auto pb-4 items-start">
+            ${LEAD_STAGES.map(stage => {
+              const colLeads = filtered.filter(l => l.stage === stage);
+              const val = colLeads.reduce((s, l) => s + (l.estValue || 0), 0);
+              return `
+                <div ondragover="event.preventDefault();this.classList.add('kanban-col-drop')" ondragleave="this.classList.remove('kanban-col-drop')" ondrop="onLeadDrop(event,'${esc(stage)}')" class="flex flex-col rounded-2xl border border-black/[0.08] bg-zinc-100/80 p-3 min-w-[270px] w-[270px] shrink-0">
+                  <div class="flex items-center justify-between gap-2 mb-2.5">
+                    <div class="min-w-0"><div class="text-xs font-bold uppercase text-zinc-800 truncate">${esc(stage)}</div><div class="text-[11px] text-zinc-500 tabular-nums">${colLeads.length} leads · ${fmtCompact(val)}</div></div>
+                    <button onclick="openLeadModal(null,'${esc(stage)}')" class="p-1 rounded-lg hover:bg-black/5"><i data-lucide="plus" class="w-4 h-4"></i></button>
+                  </div>
+                  <div class="flex flex-col gap-2.5 min-h-[120px]">
+                    ${colLeads.map(l => {
+                      const tb = TEMP_BADGES[l.temperature] || {bg:'#E4E7EC',fg:'#374151',dot:'#6B7280'};
+                      return `
+                        <div draggable="true" ondragstart="state.draggedLead={rowIndex:${l.rowIndex},stage:'${esc(stage)}'}" onclick="openLeadModal(${l.rowIndex})" class="group bg-white rounded-xl border border-black/[0.09] p-3 shadow-xs cursor-grab">
+                          <div class="flex justify-between gap-2 mb-1">
+                            <div class="min-w-0"><div class="font-semibold text-sm truncate">${esc(l.customerName)}</div><div class="text-xs text-zinc-500 truncate">${esc(l.product||l.category)}</div></div>
+                            <button onclick="event.stopPropagation();if(confirm('Delete lead?'))runServer('deleteLead',[${l.rowIndex}])" class="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-red-700"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                          </div>
+                          <div class="flex items-center justify-between pt-2 mt-2 border-t border-zinc-100 text-xs">
+                            <span class="font-semibold tabular-nums">${fmtINR(l.estValue)}</span>
+                            <div class="flex items-center gap-1"><span style="background:${tb.bg};color:${tb.fg}" class="px-1.5 py-0.5 rounded-full text-[10px] font-medium">${esc(l.temperature)}</span><span class="px-1.5 py-0.5 rounded bg-zinc-100 text-[10px]">${esc(l.salesperson)}</span></div>
+                          </div>
+                        </div>`;
+                    }).join('') || `<div class="h-20 rounded-xl border border-dashed border-zinc-300 flex items-center justify-center text-xs text-zinc-400">Drop lead here</div>`}
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+    }
+
+    function isActiveFollowUp(f, d) {
+        if (f.status === 'Completed' || f.status === 'Closed') return false;
+        if (f.outcome === 'Order confirmed' || f.outcome === 'Not interested') return false;
+        const matchingLead = d.leads.find(l =>
+         (f.mobile && l.mobile === f.mobile) ||
+         (f.customerName && l.customerName.toLowerCase() === f.customerName.toLowerCase())
+       );
+       if (matchingLead && (matchingLead.stage === 'Won / Converted' || matchingLead.stage === 'Lost')) {
+         return false;
+       }
+       return true;
+      }
+
+    function renderFollowUps(d, isSp) {
+      const activeFus = d.followUps.filter(f => isActiveFollowUp(f, d));
+      const filtered = activeFus.filter(f => {
+        if (state.fuFilter !== 'All' && f.status !== state.fuFilter) return false;
+        if (!isSp && state.salespersonFilter !== 'All' && f.salesperson !== state.salespersonFilter) return false;
+        if (state.fuSearch) {
+          const q = state.fuSearch.toLowerCase();
+          if (!f.customerName.toLowerCase().includes(q) && !f.nextAction.toLowerCase().includes(q) && !f.mobile.includes(q)) return false;
+        }
+        return true;
+      });
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-col gap-2.5 bg-white rounded-2xl border border-black/[0.08] px-4 py-3 shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2 flex-1 min-w-[220px] bg-zinc-50 border rounded-lg px-2.5 py-1.5"><i data-lucide="search" class="w-3.5 h-3.5 text-zinc-400"></i><input id="search-fu" value="${esc(state.fuSearch)}" oninput="updateSearch('fuSearch', this)" placeholder="Search customer, mobile, action…" class="w-full text-xs bg-transparent outline-none" /></div>
+              ${!isSp ? `<select onchange="state.salespersonFilter=this.value;render()" class="text-xs font-medium bg-zinc-100 border rounded-lg px-2.5 py-1.5"><option value="All">All Salespeople</option>${d.settings.salespeople.map(s=>`<option value="${esc(s)}" ${state.salespersonFilter===s?'selected':''}>${esc(s)}</option>`).join('')}</select>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${['All','Overdue','Today','Upcoming'].map(st => `<button onclick="state.fuFilter='${st}';render()" style="${state.fuFilter===st?'background:#C1232B;color:#fff':''}" class="px-3 py-1 rounded-lg text-xs font-semibold ${state.fuFilter===st?'':'bg-zinc-100 text-zinc-700'}">${st} (${st==='All'?activeFus.length:activeFus.filter(f=>f.status===st).length})</button>`).join('')}
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            ${filtered.map(fu => {
+              const st = FU_STYLES[fu.status] || FU_STYLES.Upcoming;
+              return `
+                <div class="bg-white rounded-2xl border border-black/[0.08] p-4 shadow-xs flex flex-col justify-between gap-3">
+                  <div>
+                    <div class="flex items-start justify-between gap-2 mb-2">
+                      <div><div class="font-bold text-sm">${esc(fu.customerName)}</div><div class="text-xs text-zinc-500">${esc(fu.salesperson)} · ${esc(fu.method)} · ${fmtDate(fu.date)}</div></div>
+                      <span style="background:${st.bg};color:${st.fg};border-color:${st.border}" class="px-2 py-0.5 rounded-full border text-[11px] font-semibold">${esc(fu.status)}</span>
+                    </div>
+                    <div class="text-xs bg-zinc-50 rounded-xl p-2.5 border space-y-1">
+                      <div class="text-[11px] font-semibold text-zinc-600">Outcome: ${esc(fu.outcome||'—')} · Next: ${fmtDate(fu.nextDate)}</div>
+                      <div class="font-semibold">Action: ${esc(fu.nextAction||'Follow up')}</div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-100">
+                    <div class="flex items-center gap-1.5">
+                      <button onclick="openWA('${esc(fu.mobile)}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">WhatsApp</button>
+                      <button onclick="runServer('updateFollowUpLeadOutcome',[${fu.rowIndex},'Order confirmed','Won / Converted'])" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Won</button>
+                      <button onclick="runServer('updateFollowUpLeadOutcome',[${fu.rowIndex},'Not interested','Lost'])" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 text-xs font-semibold">Lost</button>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button onclick="openFollowUpModal(${fu.rowIndex})" class="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                      <button onclick="if(confirm('Delete?'))runServer('deleteFollowUp',[${fu.rowIndex}])" class="p-1.5 rounded-lg text-zinc-400 hover:text-red-700"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    </div>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+    }
+
+    function renderTeam(d) {
+      return `
+        <div class="bg-white rounded-2xl border border-black/[0.08] p-5 shadow-xs overflow-x-auto">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex items-center gap-3">
+              <h2 class="text-base font-bold text-zinc-900">Salesperson Performance &amp; Client History</h2>
+              <button onclick="openSpModal(null)" style="background:#C1232B;color:#fff" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold"><i data-lucide="plus" class="w-3.5 h-3.5"></i>Add Salesperson</button>
+            </div>
+          </div>
+          <table class="w-full text-left border-collapse text-xs">
+            <thead><tr class="border-b border-zinc-200 text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">Salesperson</th><th class="py-2 pr-3 text-right">Revenue (₹)</th><th class="py-2 pr-3 text-right">Orders</th><th class="py-2 pr-3 text-right">Leads</th><th class="py-2 pr-3 text-right">Converted</th><th class="py-2 pr-3 text-right">AOV (₹)</th><th class="py-2 text-right">Actions</th></tr></thead>
+            <tbody class="divide-y divide-zinc-100">
+              ${d.salespeoplePerf.map(sp => {
+                const exp = state.expandedSalesperson === sp.name;
+                const spCusts = d.customers.filter(c => c.salesperson === sp.name);
+                const cfg = d.settings.salespeopleList.find(s => s.name === sp.name);
+                return `
+                  <tr class="hover:bg-zinc-50">
+                    <td class="py-3 pr-3 font-semibold">${esc(sp.name)}</td>
+                    <td class="py-3 pr-3 text-right font-bold tabular-nums">${fmtINR(sp.revenue)}</td>
+                    <td class="py-3 pr-3 text-right tabular-nums">${sp.orders}</td>
+                    <td class="py-3 pr-3 text-right tabular-nums">${sp.leadsAssigned}</td>
+                    <td class="py-3 pr-3 text-right tabular-nums">${sp.leadsConverted}</td>
+                    <td class="py-3 pr-3 text-right tabular-nums">${fmtINR(sp.aov)}</td>
+                    <td class="py-3 text-right">
+                      <button onclick="state.expandedSalesperson=state.expandedSalesperson==='${esc(sp.name)}'?null:'${esc(sp.name)}';render()" class="px-2.5 py-1 rounded-lg bg-zinc-100 text-xs font-semibold">${exp?'Hide':'View ('+spCusts.length+')'}</button>
+                      ${cfg ? `<button onclick="openSpModal(${cfg.rowIndex})" class="p-1.5 text-zinc-500 hover:text-zinc-900"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button><button onclick="if(confirm('Remove?'))runServer('removeSalespersonSetting',[${cfg.rowIndex}])" class="p-1.5 text-zinc-400 hover:text-red-700"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ''}
+                    </td>
+                  </tr>
+                  ${exp ? `<tr class="bg-zinc-50"><td colspan="7" class="p-4"><div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">${spCusts.map(c=>`<div class="bg-white rounded-xl border p-3 flex justify-between"><div><div class="font-bold text-xs">${esc(c.name)}</div><div class="text-[11px] text-zinc-500">${esc(c.id)} · ${esc(c.mobile)}</div></div><div class="font-bold text-xs tabular-nums">${fmtINR(c.ltv)}</div></div>`).join('')||'<div class="text-xs text-zinc-400">No customers assigned.</div>'}</div></td></tr>` : ''}`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    function renderVip(d, isSp) {
+      const list = state.vipSubTab === 'inactive' ? d.vipInactive : state.vipSubTab === 'vips' ? d.vipCustomers : d.repeatCustomers;
+      const filtered = list.filter(item => {
+        if (!isSp && state.vipSalesperson !== 'All' && item.salesperson !== state.vipSalesperson) return false;
+        if (state.vipSearch && !item.name.toLowerCase().includes(state.vipSearch.toLowerCase()) && !(item.mobile||'').includes(state.vipSearch)) return false;
+        return true;
+      });
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-black/[0.08] px-4 py-2.5 shadow-xs">
+            <div class="flex items-center gap-2 flex-1 min-w-[220px]"><i data-lucide="search" class="w-4 h-4 text-zinc-400"></i><input id="search-vip" value="${esc(state.vipSearch)}" oninput="updateSearch('vipSearch', this)" placeholder="Search VIP or repeat customer…" class="w-full text-xs bg-transparent outline-none" /></div>
+            ${!isSp ? `<select onchange="state.vipSalesperson=this.value;render()" class="text-xs font-medium bg-zinc-100 border rounded-lg px-2.5 py-1.5"><option value="All">All Salespeople</option>${d.settings.salespeople.map(s=>`<option value="${esc(s)}" ${state.vipSalesperson===s?'selected':''}>${esc(s)}</option>`).join('')}</select>` : ''}
+          </div>
+          <div class="inline-flex bg-black/[0.04] p-1 rounded-xl gap-1">
+            ${[['inactive','VIP Inactive Recovery ('+d.vipInactive.length+')'],['vips','All VIPs ('+d.vipCustomers.length+')'],['repeat','Repeat Customers ('+d.repeatCustomers.length+')']].map(([id,lbl])=>`<button onclick="state.vipSubTab='${id}';render()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${state.vipSubTab===id?'bg-white shadow-xs':'text-zinc-600'}">${lbl}</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            ${filtered.map(item => `
+              <div class="bg-white rounded-2xl border p-4 shadow-xs space-y-1.5">
+                <div class="flex justify-between"><div class="font-bold text-sm">${esc(item.name)}</div><span class="px-2 py-0.5 rounded-full bg-zinc-100 text-[10px] font-semibold">${esc(item.tier||item.qualification||item.alert)}</span></div>
+                <div class="text-base font-bold tabular-nums">${fmtINR(item.ltv)}</div>
+                <div class="text-xs text-zinc-500">${esc(item.salesperson)} · Last: ${fmtDate(item.lastPurchase)}</div>
+              </div>`).join('')}
+          </div>
+        </div>`;
+    }
+
+    function renderCustomers(d) {
+      const filtered = d.customers.filter(c => !state.searchQuery || c.name.toLowerCase().includes(state.searchQuery.toLowerCase()) || c.mobile.includes(state.searchQuery));
+      const sel = d.customers.find(c => c.id === state.selectedCustomerId) || filtered[0] || null;
+      const selLeads = sel ? d.leads.filter(l => (sel.mobile && l.mobile === sel.mobile) || l.customerName.toLowerCase() === sel.name.toLowerCase()) : [];
+      const selTxns = sel ? d.transactions.filter(t => t.customerId === sel.id || (sel.mobile && t.mobile === sel.mobile)) : [];
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          <div class="bg-white rounded-2xl border p-4 shadow-xs space-y-3">
+            <div class="flex items-center gap-2 bg-zinc-100 rounded-xl px-3 py-2"><i data-lucide="search" class="w-4 h-4 text-zinc-400"></i><input id="search-cust" value="${esc(state.searchQuery)}" oninput="updateSearch('searchQuery', this)" placeholder="Search customer or mobile…" class="w-full text-xs bg-transparent outline-none" /></div>
+            <div class="space-y-1.5 max-h-[600px] overflow-y-auto">
+              ${filtered.map(c => `<button onclick="state.selectedCustomerId='${esc(c.id)}';render()" class="w-full text-left p-2.5 rounded-xl border ${sel&&sel.id===c.id?'bg-zinc-900 text-white':'bg-white hover:bg-zinc-50'}"><div class="flex justify-between font-semibold text-xs"><span>${esc(c.name)}</span><span>${fmtCompact(c.ltv)}</span></div><div class="text-[11px] opacity-75">${esc(c.id)} · ${esc(c.salesperson)}</div></button>`).join('')}
+            </div>
+          </div>
+          <div class="lg:col-span-2 bg-white rounded-2xl border p-5 shadow-xs">
+            ${sel ? `
+              <div class="space-y-4">
+                <div class="flex justify-between items-start pb-4 border-b">
+                  <div><div class="text-xs font-mono text-zinc-500">${esc(sel.id)}</div><h2 class="text-xl font-bold">${esc(sel.name)}</h2><div class="text-xs text-zinc-600">Mobile: ${esc(sel.mobile)} · Salesperson: ${esc(sel.salesperson)}</div></div>
+                  <button onclick="openWA('${esc(sel.mobile)}')" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">WhatsApp</button>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">LTV</div><div class="font-bold text-base">${fmtINR(sel.ltv)}</div></div>
+                  <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Orders</div><div class="font-bold text-base">${sel.totalOrders}</div></div>
+                  <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">AOV</div><div class="font-bold text-base">${fmtINR(sel.aov)}</div></div>
+                  <div class="bg-zinc-50 rounded-xl p-3"><div class="text-zinc-500">Last Purchase</div><div class="font-bold text-base">${fmtDate(sel.lastPurchase)}</div></div>
+                </div>
+                <div><h3 class="text-xs font-bold uppercase text-zinc-500 mb-2">Synced Pipeline Leads</h3><div class="space-y-2">${selLeads.map(l=>`<div class="flex justify-between p-2.5 rounded-xl border bg-zinc-50 text-xs"><div><b>${esc(l.product||l.category)}</b> · ${esc(l.stage)}</div><div class="font-bold">${fmtINR(l.estValue)}</div></div>`).join('')||'<div class="text-xs text-zinc-400">No leads.</div>'}</div></div>
+                <div><h3 class="text-xs font-bold uppercase text-zinc-500 mb-2">Transactions</h3><div class="space-y-2">${selTxns.map(t=>`<div class="flex justify-between p-2.5 rounded-xl border text-xs"><div><b>${esc(t.product)}</b> (×${t.qty}) · ${fmtDate(t.date)}</div><div class="font-bold">${fmtINR(t.orderValue)}</div></div>`).join('')||'<div class="text-xs text-zinc-400">No transactions.</div>'}</div></div>
+              </div>` : `<div class="text-xs text-zinc-500 py-8 text-center">Select a customer.</div>`}
+          </div>
+        </div>`;
+    }
+
+    function renderAdmin(d) {
+      const adm = d.adminData;
+      const isSA = d.user.role === 'Super Admin';
+      return `
+        <div class="space-y-4">
+          <div class="inline-flex bg-black/[0.04] p-1 rounded-xl gap-1">
+            <button onclick="state.adminSubTab='employees';render()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${state.adminSubTab==='employees'?'bg-white shadow-xs':'text-zinc-600'}">Employee Management (${adm.userAccounts.length})</button>
+            ${isSA ? `<button onclick="state.adminSubTab='devices';render()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${state.adminSubTab==='devices'?'bg-white shadow-xs':'text-zinc-600'}">Device Approvals (${adm.deviceApprovals.filter(x=>x.status==='Pending').length} Pending)</button>` : ''}
+            <button onclick="state.adminSubTab='logs';render()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${state.adminSubTab==='logs'?'bg-white shadow-xs':'text-zinc-600'}">Activity Logs (${adm.activityLogs.length})</button>
+            <button onclick="state.adminSubTab='sessions';render()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${state.adminSubTab==='sessions'?'bg-white shadow-xs':'text-zinc-600'}">Active Sessions (${adm.activeSessions.length})</button>
+          </div>
+          ${state.adminSubTab === 'employees' ? `
+            <div class="bg-white rounded-2xl border p-5 shadow-xs overflow-x-auto">
+              <div class="flex justify-between mb-4"><h2 class="text-base font-bold">Employee Accounts</h2><button onclick="openEmpModal(null)" style="background:#C1232B;color:#fff" class="px-3 py-1.5 rounded-lg text-xs font-semibold">+ Add Employee</button></div>
+              <table class="w-full text-left border-collapse text-xs">
+                <thead><tr class="border-b text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">ID</th><th class="py-2 pr-3">Name</th><th class="py-2 pr-3">Username</th><th class="py-2 pr-3">Role</th><th class="py-2 pr-3 text-right">Target</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr></thead>
+                <tbody class="divide-y">
+                  ${adm.userAccounts.map(u => {
+                    const can = isSA || u.role === 'Salesperson';
+                    const spCfg = d.settings.salespeopleList.find(s => s.name.toLowerCase() === u.fullName.toLowerCase() || s.name.toLowerCase() === u.username.toLowerCase());
+                    const displayTarget = spCfg?.target || u.monthlyTarget;
+                    return `<tr><td class="py-2 pr-3 font-mono">${esc(u.userId)}</td><td class="py-2 pr-3 font-semibold">${esc(u.fullName)}</td><td class="py-2 pr-3">${esc(u.username)}</td><td class="py-2 pr-3">${esc(u.role)}</td><td class="py-2 pr-3 text-right">${fmtINR(displayTarget)}</td><td class="py-2 pr-3">${esc(u.status)}</td><td class="py-2 text-right">${can?`<button onclick="runServer('toggleEmployeeStatus',[${u.rowIndex},'${u.status==='Active'?'Disabled':'Active'}'])" class="px-2 py-1 rounded bg-zinc-100 text-[11px] font-semibold mr-1">${u.status==='Active'?'Disable':'Activate'}</button><button onclick="openEmpModal(${u.rowIndex})" class="p-1 text-zinc-500"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button><button onclick="if(confirm('Remove user?'))runServer('deleteEmployee',[${u.rowIndex}])" class="p-1 text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>`:''}</td></tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>` : state.adminSubTab === 'devices' && isSA ? `
+            <div class="bg-white rounded-2xl border p-5 shadow-xs overflow-x-auto">
+              <h2 class="text-base font-bold mb-4">New Device Approval Requests</h2>
+              <table class="w-full text-left border-collapse text-xs">
+                <thead><tr class="border-b text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">ID</th><th class="py-2 pr-3">User</th><th class="py-2 pr-3">Fingerprint</th><th class="py-2 pr-3">Device</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr></thead>
+                <tbody class="divide-y">
+                  ${adm.deviceApprovals.map(dv => `<tr><td class="py-2 pr-3 font-mono">${esc(dv.approvalId)}</td><td class="py-2 pr-3 font-semibold">${esc(dv.username)}</td><td class="py-2 pr-3 font-mono">${esc(dv.fingerprint)}</td><td class="py-2 pr-3">${esc(dv.deviceName)}</td><td class="py-2 pr-3">${esc(dv.status)}</td><td class="py-2 text-right">${dv.status!=='Approved'?`<button onclick="runServer('updateDeviceStatus',[${dv.rowIndex},'Approved'])" class="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold mr-1">Approve</button>`:''}${dv.status==='Pending'?`<button onclick="runServer('updateDeviceStatus',[${dv.rowIndex},'Rejected'])" class="px-2.5 py-1 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold mr-1">Reject</button>`:''}${dv.status!=='Revoked'?`<button onclick="runServer('updateDeviceStatus',[${dv.rowIndex},'Revoked'])" class="px-2.5 py-1 rounded bg-red-50 text-red-700 text-[11px] font-semibold">Revoke</button>`:''}</td></tr>`).join('')}
+                </tbody>
+              </table>
+            </div>` : state.adminSubTab === 'logs' ? `
+            <div class="bg-white rounded-2xl border p-5 shadow-xs overflow-x-auto">
+              <h2 class="text-base font-bold mb-4">Security &amp; User Activity Log (Append-Only)</h2>
+              <table class="w-full text-left border-collapse text-xs">
+                <thead><tr class="border-b text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">Log ID</th><th class="py-2 pr-3">Timestamp</th><th class="py-2 pr-3">User</th><th class="py-2 pr-3">Event</th><th class="py-2 pr-3">Status</th><th class="py-2">Details</th></tr></thead>
+                <tbody class="divide-y">${adm.activityLogs.slice(0,50).map(l=>`<tr><td class="py-2 pr-3 font-mono">${esc(l.logId)}</td><td class="py-2 pr-3 font-mono text-zinc-500">${esc(l.timestamp)}</td><td class="py-2 pr-3 font-semibold">${esc(l.username)} (${esc(l.role)})</td><td class="py-2 pr-3 font-mono">${esc(l.eventType)}</td><td class="py-2 pr-3">${esc(l.actionStatus)}</td><td class="py-2">${esc(l.details)}</td></tr>`).join('')}</tbody>
+              </table>
+            </div>` : `
+            <div class="bg-white rounded-2xl border p-5 shadow-xs overflow-x-auto">
+              <h2 class="text-base font-bold mb-4">Active Sessions</h2>
+              <table class="w-full text-left border-collapse text-xs">
+                <thead><tr class="border-b text-zinc-500 uppercase text-[11px]"><th class="py-2 pr-3">Session</th><th class="py-2 pr-3">User ID</th><th class="py-2 pr-3">Role</th><th class="py-2 pr-3">Device</th><th class="py-2">Expires At</th></tr></thead>
+                <tbody class="divide-y">${adm.activeSessions.map(s=>`<tr><td class="py-2 pr-3 font-mono">${esc(s.tokenMask)}</td><td class="py-2 pr-3 font-semibold">${esc(s.userId)}</td><td class="py-2 pr-3">${esc(s.role)}</td><td class="py-2 pr-3 font-mono">${esc(s.fingerprint)}</td><td class="py-2">${esc(s.expiresAt)}</td></tr>`).join('')}</tbody>
+              </table>
+            </div>`}
+        </div>`;
+    }
+
+    function submitLogin(e) {
+  e.preventDefault();
+  state.loginError = '';
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Signing In…'; }
+
+  const u = document.getElementById('li-user').value.trim();
+  const p = document.getElementById('li-pass').value;
+
+  google.script.run
+    .withSuccessHandler(res => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      if (!res || !res.success) {
+        if (res && res.pendingDevice) {
+          state.pendingMsg = res.message;
+          state.stage = 'pending_device';
+          render();
+          return;
+        }
+        state.loginError = (res && res.message) || 'Login failed. Please try again.';
+        render();
+        return;
+      }
+      state.token = res.token;
+      localStorage.setItem('crm_token', res.token);
+      if (res.mustChangePassword) {
+        state.pendingUser = res.user;
+        state.stage = 'change_password';
+        render();
+      } else {
+        state.stage = 'loading';
+        render();
+        loadCrm();
+      }
+    })
+    .withFailureHandler(err => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      state.loginError = 'Server error: ' + (err && err.message ? err.message : 'Unable to connect.');
+      render();
+    })
+    .loginUser(u, p, getDeviceInfo());
+}
+
+    function submitPasswordChange(e) {
+      e.preventDefault();
+      const p1 = document.getElementById('cp-new').value;
+      const p2 = document.getElementById('cp-conf').value;
+      if (p1 !== p2) { state.pwError = 'Passwords do not match.'; render(); return; }
+      const dev = getDeviceInfo();
+      google.script.run.withSuccessHandler(res => {
+        if (!res.success) {
+          if (res.pendingDevice) { state.pendingMsg = res.message; state.stage = 'pending_device'; render(); return; }
+          state.pwError = res.message;
+          render();
+          return;
+        }
+        state.token = res.token;
+        localStorage.setItem('crm_token', res.token);
+        state.stage = 'loading';
+        render();
+        loadCrm();
+      }).changePassword(state.token, dev.fingerprint, p1, dev);
+    }
+
+    function backToLogin() { localStorage.removeItem('crm_token'); state.token = ''; state.stage = 'login'; render(); }
+    function handleLogout() {
+      const dev = getDeviceInfo();
+      google.script.run.withSuccessHandler(() => backToLogin()).logoutUser(state.token, dev.fingerprint);
+    }
+    function switchTab(id) { state.activeTab = id; render(); }
+    function onLeadDrop(e, newStage) {
+      e.preventDefault();
+      e.currentTarget.classList.remove('kanban-col-drop');
+      if (state.draggedLead && state.draggedLead.stage !== newStage) runServer('moveLeadStage', [state.draggedLead.rowIndex, newStage]);
+    }
+    function handlePrimaryCta() {
+      if (state.activeTab === 'followups') openFollowUpModal(null);
+      else if (state.activeTab === 'customers') openTxnModal();
+      else openLeadModal(null, 'New Enquiry');
+    }
+    function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
+
+    function openLeadModal(rowIndex, defStage) {
+      const d = state.data; const isSp = d.user.role === 'Salesperson';
+      const l = rowIndex ? d.leads.find(x => x.rowIndex === rowIndex) : {};
+      const spVal = isSp ? d.user.fullName : (l.salesperson || d.settings.salespeople[0]);
+      document.getElementById('modal-root').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closeModal()">
+          <div class="bg-white rounded-2xl w-full max-w-lg p-5 shadow-2xl" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold mb-4">${rowIndex?'Edit Lead':'Add New Lead'}</h3>
+            <form onsubmit="event.preventDefault();closeModal();runServer('saveLead',[{customerName:lm_n.value,mobile:lm_m.value,salesperson:lm_sp.value,source:lm_src.value,category:lm_cat.value,product:lm_p.value,estValue:lm_v.value,temperature:lm_t.value,stage:lm_st.value,nextFollowUp:lm_fu.value,remarks:lm_r.value},${!!rowIndex},${rowIndex||'null'}])" class="space-y-3 text-xs">
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="block font-semibold mb-1">Customer Name</label><input id="lm_n" required value="${esc(l.customerName||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+                <div><label class="block font-semibold mb-1">Mobile</label><input id="lm_m" required value="${esc(l.mobile||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+                <div><label class="block font-semibold mb-1">Salesperson</label><select id="lm_sp" ${isSp?'disabled':''} class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.salespeople.map(x=>`<option ${spVal===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+                <div><label class="block font-semibold mb-1">Source</label><select id="lm_src" class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.leadSources.map(x=>`<option ${l.source===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+                <div><label class="block font-semibold mb-1">Category</label><select id="lm_cat" class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.categories.map(x=>`<option ${l.category===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+                <div><label class="block font-semibold mb-1">Product</label><input id="lm_p" value="${esc(l.product||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+                <div><label class="block font-semibold mb-1">Est. Value (₹)</label><input id="lm_v" type="number" value="${l.estValue||''}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+                <div><label class="block font-semibold mb-1">Temperature</label><select id="lm_t" class="w-full border rounded-lg px-2.5 py-1.5">${['Hot','Warm','Cold'].map(x=>`<option ${l.temperature===x?'selected':''}>${x}</option>`).join('')}</select></div>
+                <div><label class="block font-semibold mb-1">Stage</label><select id="lm_st" class="w-full border rounded-lg px-2.5 py-1.5">${LEAD_STAGES.map(x=>`<option ${(l.stage||defStage)===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+                <div><label class="block font-semibold mb-1">Next Follow-up</label><input id="lm_fu" type="date" value="${esc(l.nextFollowUp||'2026-12-10')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              </div>
+              <div><label class="block font-semibold mb-1">Remarks</label><input id="lm_r" value="${esc(l.remarks||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-zinc-100">Cancel</button><button type="submit" style="background:#C1232B;color:#fff" class="px-4 py-1.5 rounded-lg font-semibold">Save</button></div>
+            </form>
+          </div>
+        </div>`;
+    }
+
+    function openFollowUpModal(rowIndex) {
+      const d = state.data; const isSp = d.user.role === 'Salesperson';
+      const f = rowIndex ? d.followUps.find(x => x.rowIndex === rowIndex) : {};
+      const spVal = isSp ? d.user.fullName : (f.salesperson || d.settings.salespeople[0]);
+      document.getElementById('modal-root').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closeModal()">
+          <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-2xl" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold mb-4">${rowIndex?'Edit Follow-up':'Schedule Follow-up'}</h3>
+            <form onsubmit="event.preventDefault();closeModal();runServer('saveFollowUp',[{customerName:fm_n.value,mobile:fm_m.value,salesperson:fm_sp.value,method:fm_mt.value,nextDate:fm_d.value,nextAction:fm_a.value},${!!rowIndex},${rowIndex||'null'}])" class="space-y-3 text-xs">
+              <div><label class="block font-semibold mb-1">Customer Name</label><input id="fm_n" required value="${esc(f.customerName||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Mobile</label><input id="fm_m" required value="${esc(f.mobile||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Salesperson</label><select id="fm_sp" ${isSp?'disabled':''} class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.salespeople.map(x=>`<option ${spVal===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+              <div><label class="block font-semibold mb-1">Method</label><select id="fm_mt" class="w-full border rounded-lg px-2.5 py-1.5">${['Call','WhatsApp','Email','Visit'].map(x=>`<option ${f.method===x?'selected':''}>${x}</option>`).join('')}</select></div>
+              <div><label class="block font-semibold mb-1">Next Date</label><input id="fm_d" type="date" value="${esc(f.nextDate||'2026-12-10')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Next Action</label><input id="fm_a" required value="${esc(f.nextAction||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-zinc-100">Cancel</button><button type="submit" style="background:#C1232B;color:#fff" class="px-4 py-1.5 rounded-lg font-semibold">Save</button></div>
+            </form>
+          </div>
+        </div>`;
+    }
+
+    function openTxnModal() {
+      const d = state.data; const isSp = d.user.role === 'Salesperson';
+      const spVal = isSp ? d.user.fullName : d.settings.salespeople[0];
+      document.getElementById('modal-root').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closeModal()">
+          <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-2xl" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold mb-4">Record New Order</h3>
+            <form onsubmit="event.preventDefault();closeModal();runServer('saveTransaction',[{mobile:tm_m.value,category:tm_c.value,product:tm_p.value,qty:tm_q.value,orderValue:tm_v.value,salesperson:tm_sp.value}])" class="space-y-3 text-xs">
+              <div><label class="block font-semibold mb-1">Mobile</label><input id="tm_m" required class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Category</label><select id="tm_c" class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></div>
+              <div><label class="block font-semibold mb-1">Product</label><input id="tm_p" required class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Quantity</label><input id="tm_q" type="number" min="1" value="1" required class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Order Value (₹)</label><input id="tm_v" type="number" required class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Salesperson</label><select id="tm_sp" ${isSp?'disabled':''} class="w-full border rounded-lg px-2.5 py-1.5">${d.settings.salespeople.map(x=>`<option ${spVal===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+              <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-zinc-100">Cancel</button><button type="submit" style="background:#C1232B;color:#fff" class="px-4 py-1.5 rounded-lg font-semibold">Save Order</button></div>
+            </form>
+          </div>
+        </div>`;
+    }
+
+    function openSpModal(rowIndex) {
+      const sp = rowIndex ? state.data.settings.salespeopleList.find(s => s.rowIndex === rowIndex) : {};
+      document.getElementById('modal-root').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closeModal()">
+          <div class="bg-white rounded-2xl w-full max-w-sm p-5 shadow-2xl" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold mb-4">${rowIndex?'Edit Salesperson':'Add Salesperson'}</h3>
+            <form onsubmit="event.preventDefault();closeModal();runServer('saveSalespersonSetting',[spm_n.value,spm_t.value,${!!rowIndex},${rowIndex||'null'}])" class="space-y-3 text-xs">
+              <div><label class="block font-semibold mb-1">Name</label><input id="spm_n" required value="${esc(sp.name||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Monthly Target (₹)</label><input id="spm_t" type="number" required value="${sp.target||400000}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-zinc-100">Cancel</button><button type="submit" style="background:#C1232B;color:#fff" class="px-4 py-1.5 rounded-lg font-semibold">Save</button></div>
+            </form>
+          </div>
+        </div>`;
+    }
+
+    function openEmpModal(rowIndex) {
+      const d = state.data;
+      const u = rowIndex ? d.adminData.userAccounts.find(x => x.rowIndex === rowIndex) : {};
+      const roles = d.user.role === 'Super Admin' ? ['Salesperson','Manager','Super Admin'] : ['Salesperson'];
+      document.getElementById('modal-root').innerHTML = `
+        <div class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closeModal()">
+          <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-2xl" onclick="event.stopPropagation()">
+            <h3 class="text-base font-bold mb-4">${rowIndex?'Edit Employee':'Add Employee'}</h3>
+            <form onsubmit="event.preventDefault();closeModal();runServer('saveEmployee',[{userId:'${esc(u.userId||'')}',fullName:em_fn.value,username:em_un.value,role:em_r.value,monthlyTarget:em_t.value,password:em_p.value},${!!rowIndex},${rowIndex||'null'}])" class="space-y-3 text-xs">
+              <div><label class="block font-semibold mb-1">Full Name</label><input id="em_fn" required value="${esc(u.fullName||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Username</label><input id="em_un" required value="${esc(u.username||'')}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">Role</label><select id="em_r" class="w-full border rounded-lg px-2.5 py-1.5">${roles.map(r=>`<option ${u.role===r?'selected':''}>${r}</option>`).join('')}</select></div>
+              <div><label class="block font-semibold mb-1">Monthly Target (₹)</label><input id="em_t" type="number" value="${u.monthlyTarget||400000}" class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div><label class="block font-semibold mb-1">${rowIndex?'Reset Password (optional)':'Initial Password'}</label><input id="em_p" type="password" ${rowIndex?'':'required'} class="w-full border rounded-lg px-2.5 py-1.5" /></div>
+              <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-zinc-100">Cancel</button><button type="submit" style="background:#C1232B;color:#fff" class="px-4 py-1.5 rounded-lg font-semibold">Save</button></div>
+            </form>
+          </div>
+        </div>`;
+    }
+
+    if (state.token) loadCrm(); else render();
+  </script>
+</body>
+</html>

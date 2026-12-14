@@ -1,0 +1,202 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  username           String    @unique
+  fullName           String
+  role               String
+  passwordHash       String
+  legacySalt         String?
+  mustChangePassword Boolean   @default(false)
+  status             String    @default("Active")
+  monthlyTarget      Decimal   @default(0) @db.Decimal(14, 2)
+  lastLogin          DateTime?
+  sessions           Session[]
+  devices            Device[]
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model Session {
+  id              String   @id @default(cuid())
+  tokenHash       String   @unique
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fingerprintHash String
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model Device {
+  id              String    @id @default(cuid())
+  deviceId        String    @unique
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fingerprintHash String
+  name            String
+  browser         String?
+  os              String?
+  status          String    @default("Pending")
+  requestedAt     DateTime  @default(now())
+  approvedAt      DateTime?
+  approvedBy      String?
+
+  @@index([userId, fingerprintHash])
+}
+
+model Lead {
+  id               String    @id @default(cuid())
+  leadId           String    @unique
+  dateReceived     DateTime?
+  customerName     String
+  mobile           String?
+  salesperson      String
+  source           String?
+  category         String?
+  product          String?
+  estValue         Decimal   @default(0) @db.Decimal(14, 2)
+  temperature      String    @default("Warm")
+  stage            String    @default("New Enquiry")
+  lastContacted    DateTime?
+  nextFollowUp     DateTime?
+  followUpCount    Int       @default(0)
+  remarks          String?
+  conversionStatus String?
+  daysOpen         Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  followUp         FollowUp?
+
+  @@index([salesperson, stage])
+}
+
+model FollowUp {
+  id           String    @id @default(cuid())
+  followUpId   String    @unique
+  customerName String
+  mobile       String?
+  date         DateTime?
+  time         String?
+  salesperson  String
+  method       String?
+  outcome      String?
+  nextDate     DateTime?
+  nextAction   String?
+  feedback     String?
+  status       String    @default("Upcoming")
+  leadOutcome  String?
+  sourceLeadId String?   @unique
+  sourceLead   Lead?     @relation(fields: [sourceLeadId], references: [leadId], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([salesperson, nextDate])
+}
+
+model Customer {
+  id            String    @id @default(cuid())
+  customerId    String    @unique
+  name          String
+  mobile        String?
+  firstPurchase DateTime?
+  lastPurchase  DateTime?
+  salesperson   String?
+  type          String?
+  source        String?
+  totalOrders   Int       @default(0)
+  ltv           Decimal   @default(0) @db.Decimal(14, 2)
+  aov           Decimal   @default(0) @db.Decimal(14, 2)
+  topCategory   String?
+  lastProduct   String?
+  daysSinceLast Int       @default(0)
+  status        String?
+  lastContacted DateTime?
+  nextFollowUp  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([salesperson])
+}
+
+model Transaction {
+  id            String    @id @default(cuid())
+  transactionId String    @unique
+  date          DateTime?
+  customerId    String?
+  mobile        String?
+  customerName  String
+  category      String?
+  product       String?
+  qty           Decimal   @default(0) @db.Decimal(14, 2)
+  orderValue    Decimal   @default(0) @db.Decimal(14, 2)
+  paymentStatus String?
+  amountPaid    Decimal   @default(0) @db.Decimal(14, 2)
+  orderStatus   String?
+  salesperson   String
+  pendingAmount Decimal   @default(0) @db.Decimal(14, 2)
+  remarks       String?
+  createdAt     DateTime  @default(now())
+
+  @@index([date, salesperson])
+}
+
+model SalespersonSetting {
+  id     String  @id @default(cuid())
+  name   String  @unique
+  target Decimal @default(0) @db.Decimal(14, 2)
+  active Boolean @default(true)
+}
+
+model ActivityLog {
+  id              String   @id @default(cuid())
+  logId           String   @unique
+  timestamp       DateTime @default(now())
+  userId          String?
+  username        String?
+  role            String?
+  eventType       String
+  actionStatus    String
+  targetSheet     String?
+  recordId        String?
+  fingerprintHash String?
+  browserOs       String?
+  sessionId       String?
+  details         String?
+  previousValue   String?
+  newValue        String?
+  source          String   @default("Next.js Web App")
+
+  @@index([timestamp, userId])
+}
+
+model DateFilter {
+  id          String    @id @default("default")
+  preset      String    @default("Last 30 Days")
+  customStart DateTime?
+  customEnd   DateTime?
+  updatedAt   DateTime  @updatedAt
+}
+
+model SheetSnapshot {
+  id                String   @id @default(cuid())
+  sheetName         String   @unique
+  rows              Json
+  importedAt        DateTime @default(now())
+  sourceSpreadsheet String?
+}
+
+model CrmSetting {
+  id    String @id @default(cuid())
+  key   String @unique
+  value Json
+}
