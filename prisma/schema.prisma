@@ -200,3 +200,68 @@ model CrmSetting {
   key   String @unique
   value Json
 }
+
+// Wholesaler credit ledger. Payment allocations are immutable ledger links used
+// for FIFO settlement; do not store a manually editable running balance.
+model Wholesaler {
+  id           String               @id @default(cuid())
+  wholesalerId String               @unique
+  name         String
+  mobile       String?
+  address      String?
+  salesperson  String
+  notes        String?
+  active       Boolean              @default(true)
+  dispatches   WholesalerDispatch[]
+  payments     WholesalerPayment[]
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  @@index([salesperson, active])
+  @@index([name])
+}
+
+model WholesalerDispatch {
+  id            String                        @id @default(cuid())
+  dispatchId    String                        @unique
+  wholesalerId  String
+  wholesaler    Wholesaler                    @relation(fields: [wholesalerId], references: [id], onDelete: Restrict)
+  dispatchDate  DateTime
+  invoiceNumber String?
+  description   String
+  totalAmount   Decimal                       @db.Decimal(14, 2)
+  notes         String?
+  allocations   WholesalerPaymentAllocation[]
+  createdAt     DateTime                      @default(now())
+
+  @@index([wholesalerId, dispatchDate, createdAt])
+}
+
+model WholesalerPayment {
+  id           String                        @id @default(cuid())
+  paymentId    String                        @unique
+  wholesalerId String
+  wholesaler   Wholesaler                    @relation(fields: [wholesalerId], references: [id], onDelete: Restrict)
+  paymentDate  DateTime
+  amount       Decimal                       @db.Decimal(14, 2)
+  paymentMode  String?
+  reference    String?
+  notes        String?
+  allocations  WholesalerPaymentAllocation[]
+  createdAt    DateTime                      @default(now())
+
+  @@index([wholesalerId, paymentDate, createdAt])
+}
+
+model WholesalerPaymentAllocation {
+  id         String             @id @default(cuid())
+  paymentId  String
+  payment    WholesalerPayment  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  dispatchId String
+  dispatch   WholesalerDispatch @relation(fields: [dispatchId], references: [id], onDelete: Restrict)
+  amount     Decimal            @db.Decimal(14, 2)
+  createdAt  DateTime           @default(now())
+
+  @@index([paymentId])
+  @@index([dispatchId])
+}
