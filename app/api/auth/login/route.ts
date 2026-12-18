@@ -14,8 +14,10 @@ export async function POST(req:Request){
   if(!user.passwordHash.startsWith('$2')) await db.user.update({where:{id:user.id},data:{passwordHash:await passwordHash(body.password),legacySalt:null}});
   const device=await db.device.findFirst({where:{userId:user.id,fingerprintHash:hash(body.fingerprint)}});
   if(!device){
-   const n=await db.device.count(); const status=user.role==='Super Admin'?'Approved':'Pending';
-   await db.device.create({data:{deviceId:`DEV-${String(n+1).padStart(4,'0')}`,userId:user.id,fingerprintHash:hash(body.fingerprint),name:body.deviceName||'Web Browser',browser:body.browser,os:body.os,status,approvedAt:status==='Approved'?new Date():null,approvedBy:status==='Approved'?'AUTO (Super Admin)':null}});
+   const priorApproval=user.role==='Super Admin'?null:await db.device.findFirst({where:{userId:user.id,status:'Approved'},select:{id:true}});
+   const status=user.role==='Super Admin'||priorApproval?'Approved':'Pending';
+   const n=await db.device.count();
+   await db.device.create({data:{deviceId:`DEV-${String(n+1).padStart(4,'0')}`,userId:user.id,fingerprintHash:hash(body.fingerprint),name:body.deviceName||'Web Browser',browser:body.browser,os:body.os,status,approvedAt:status==='Approved'?new Date():null,approvedBy:status==='Approved'?(user.role==='Super Admin'?'AUTO (Super Admin)':'AUTO (Prior employee approval)'):null}});
    await audit(user,'DEVICE_REQUEST',status,'New device login attempt');
    if(status!=='Approved') return NextResponse.json({success:false,pendingDevice:true,message:'New device detected. Your login request has been sent to the Super Admin.'},{status:403});
   } else if(device.status!=='Approved') return NextResponse.json({success:false,pendingDevice:true,message:`Device access was ${device.status}. Contact Super Admin.`},{status:403});

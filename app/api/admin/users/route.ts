@@ -20,6 +20,66 @@ const employeeFields = z.object({
   monthlyTarget: z.number().nonnegative().optional(),
 });
 
+const employeePageSchema = z.coerce.number().int().min(1).max(100000);
+const employeePageSize = 10;
+
+export async function GET(req: Request) {
+  try {
+    await requireUser(['Super Admin']);
+
+    const parsedPage = employeePageSchema.safeParse(
+      new URL(req.url).searchParams.get('page') ?? '1'
+    );
+    if (!parsedPage.success) {
+      return NextResponse.json(
+        { success: false, message: 'Invalid employee page.' },
+        { status: 400 }
+      );
+    }
+
+    const page = parsedPage.data;
+    const [users, total] = await Promise.all([
+      db.user.findMany({
+        select: {
+          userId: true,
+          username: true,
+          fullName: true,
+          role: true,
+          status: true,
+          monthlyTarget: true,
+          lastLogin: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * employeePageSize,
+        take: employeePageSize,
+      }),
+      db.user.count(),
+    ]);
+
+    return NextResponse.json({
+      success: true,
+      users,
+      page,
+      pageSize: employeePageSize,
+      total,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'UNAUTHORIZED' || message === 'FORBIDDEN') {
+      return NextResponse.json(
+        { success: false, message: 'Not authorized.' },
+        { status: message === 'UNAUTHORIZED' ? 401 : 403 }
+      );
+    }
+
+    console.error('Get employees error:', error);
+    return NextResponse.json(
+      { success: false, message: 'Unable to load employees.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const admin = await requireUser(['Super Admin', 'Manager']);
@@ -143,13 +203,29 @@ export async function PATCH(req: Request) {
         status: z.enum(['Approved', 'Rejected', 'Revoked']),
       }).parse(body);
 
-      const device = await db.device.update({
-        where: { deviceId: input.deviceId },
-        data: {
-          status: input.status,
-          approvedAt: input.status === 'Approved' ? new Date() : null,
-          approvedBy: admin.username,
-        },
+      const approvedAt = input.status === 'Approved' ? new Date() : null;
+      const device = await db.$transaction(async (tx) => {
+        const updatedDevice = await tx.device.update({
+          where: { deviceId: input.deviceId },
+          data: {
+            status: input.status,
+            approvedAt,
+            approvedBy: admin.username,
+          },
+        });
+
+        if (input.status === 'Approved') {
+          await tx.device.updateMany({
+            where: { userId: updatedDevice.userId, status: 'Pending' },
+            data: {
+              status: 'Approved',
+              approvedAt,
+              approvedBy: admin.username,
+            },
+          });
+        }
+
+        return updatedDevice;
       });
 
       if (input.status !== 'Approved') {

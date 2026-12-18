@@ -25,8 +25,6 @@ export async function GET() {
       followUps,
       settings,
       devices,
-      users,
-      logs,
     ] = await Promise.all([
       db.lead.findMany({
         where: salespersonFilter
@@ -77,31 +75,6 @@ export async function GET() {
           })
         : [],
 
-      // Employee account information is Super Admin only.
-      isSuperAdmin
-        ? db.user.findMany({
-            select: {
-              id: true,
-              userId: true,
-              username: true,
-              fullName: true,
-              role: true,
-              status: true,
-              monthlyTarget: true,
-              mustChangePassword: true,
-              lastLogin: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          })
-        : [],
-
-      // All employee activity logs are Super Admin only.
-      isSuperAdmin
-        ? db.activityLog.findMany({
-            take: 100,
-            orderBy: { timestamp: 'desc' },
-          })
-        : [],
     ]);
 
     const activeFollowUps = followUps.filter(
@@ -179,8 +152,6 @@ export async function GET() {
       followUps,
       salespeople: settings,
       devices,
-      users,
-      logs,
 
       summary: {
         revenue,

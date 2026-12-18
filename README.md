@@ -22,6 +22,9 @@ npm run dev
 
 Open http://localhost:3000.
 
+Each CRM section is also available at its own URL: `/dashboard`, `/pipeline`,
+`/followups`, `/wholesalers`, `/team`, `/vip`, `/customers` and `/admin`.
+
 Import existing accounts and CRM records using `MIGRATION.md` before enabling team access.
 
 ## Roles
@@ -36,7 +39,7 @@ Server routes enforce salesperson record ownership; hiding a navigation item is 
 
 - Ten original lead stages and drag-and-drop stage changes.
 - Leads, customer records, follow-ups and sales transactions.
-- 12-hour sessions, device approval for non-Super-Admin first-time devices, disabled-account checks, forced first-login password change and activity logging.
+- 12-hour sessions, one-time device approval per employee (covering pending and future devices), disabled-account checks, forced first-login password change and activity logging.
 - Salesperson-specific data filtering and role-specific navigation.
 - All 15 original worksheet tabs retained as importable snapshots for formula-driven dashboard, team performance, category sales, repeat/VIP customer and admin reconciliation.
 
