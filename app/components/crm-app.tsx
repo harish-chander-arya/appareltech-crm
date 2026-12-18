@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, Check, ChevronDown, ChevronRight, Clock, Download, Filter, Kanban, LayoutDashboard, LogOut, Plus, RefreshCw, Search, Shield, ShoppingBag, Target, Trash2, Users, Wallet, X, CalendarDays, Crown, Settings, Smartphone } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, Check, ChevronDown, ChevronRight, Clock, Download, Filter, Kanban, LayoutDashboard, LogOut, Pencil, Plus, RefreshCw, Search, Shield, ShoppingBag, Target, Trash2, Users, Wallet, X, CalendarDays, Crown, Settings, Smartphone } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, BarChart, Bar } from 'recharts';
 const stages = ['New Enquiry', 'Contacted', 'Requirement Understood', 'Product Demonstration / Details Shared', 'Quotation Sent', 'Negotiation', 'Follow-up Pending', 'Won / Converted', 'On Hold', 'Lost'];
 const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(v || 0);
@@ -281,9 +281,12 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
                 <input className="field mt-1" type="password" minLength={8} value={employeeForm.password} onChange={e => setEmployeeForm({ ...employeeForm, password: e.target.value })} placeholder="Minimum 8 characters" required autoComplete="new-password" />
             </label>}
         </div>
-        <div className="flex justify-end gap-2 mt-4">
+        <div className="flex items-center justify-between gap-2 mt-4">
+            {employeeEditing && <button type="button" onClick={() => resetEmployeePassword(employeeEditing)} className="btn border">Reset Password</button>}
+            <div className="ml-auto flex justify-end gap-2">
             {(isAdmin || employeeEditing) && <button type="button" onClick={clearEmployeeForm} className="btn border">Cancel</button>}
             <button type="submit" disabled={busy} className="btn btn-primary">{busy ? 'Saving…' : employeeEditing ? 'Update Employee' : 'Create Employee'}</button>
+            </div>
         </div>
     </form>;
     return <div className="min-h-screen"><aside className="fixed inset-y-0 left-0 z-20 hidden w-[238px] border-r border-zinc-200 bg-white p-5 lg:block"><div className="mb-9"><div className="text-xl font-black tracking-tight">APPARELTECH<span className="text-brand">.</span></div><div className="text-[9px] tracking-[.2em] text-zinc-400 mt-1">WHOLESALE CRM</div></div><div className="text-[9px] uppercase tracking-widest font-bold text-zinc-400 mb-3">Workspace</div><nav className="space-y-1">{nav.map(([id, label, Icon]: any) => <button key={id} onClick={() => selectTab(id)} className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-semibold ${tab === id ? 'bg-red-50 text-brand' : 'text-zinc-600 hover:bg-zinc-50'}`}><Icon size={16} />{label}{id === 'followups' && <span className="ml-auto pill">{data.summary.overdue + data.summary.today}</span>}</button>)}</nav><div className="absolute bottom-5 left-5 right-5 border-t pt-4"><div className="text-xs font-semibold">{data.user.fullName}</div><div className="text-[10px] text-zinc-400">{data.user.role}</div><button onClick={logout} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-semibold text-rose-700 shadow-sm transition-all hover:border-rose-300 hover:bg-rose-100 hover:text-rose-800 active:scale-[0.98]"><LogOut size={14} /> Sign out</button></div></aside>
@@ -384,21 +387,20 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
                             : employeesError ? <div role="alert" className="flex items-center justify-between gap-3 py-3 text-xs text-red-700"><span>{employeesError}</span><button type="button" className="btn border" onClick={() => setEmployeeReload(value => value + 1)}>Retry</button></div>
                                 : <RecordTable rows={employees} columns={['userId', 'username', 'fullName', 'role', 'status', 'monthlyTarget', 'lastLogin']}
                             actions={(employee: any) => <div className="flex flex-wrap items-center gap-1.5">
-                                <button type="button" onClick={() => editEmployee(employee)}
+                                <button type="button" onClick={() => editEmployee(employee)} title={`Edit ${employee.fullName}`} aria-label={`Edit ${employee.fullName}`}
                                     className="inline-flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-700 transition-colors hover:bg-blue-100">
-                                    Edit
+                                    <Pencil size={14} />
                                 </button>
-                                <button type="button" onClick={() => changeEmployeeStatus(employee)}
-                                    className={`inline-flex items-center justify-center rounded-md border px-2.5 py-1 text-[10px] font-semibold transition-colors ${
-                                        employee.status === 'Active'
-                                            ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                    }`}>
-                                    {employee.status === 'Active' ? 'Deactivate' : 'Activate'}
-                                </button>
-                                <button type="button" onClick={() => resetEmployeePassword(employee)}
-                                    className="inline-flex items-center justify-center rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1 text-[10px] font-semibold text-violet-700 transition-colors hover:bg-violet-100">
-                                    Reset Password
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={employee.status === 'Active'}
+                                    aria-label={`${employee.status === 'Active' ? 'Deactivate' : 'Activate'} ${employee.fullName}`}
+                                    title={employee.status === 'Active' ? 'Deactivate employee' : 'Activate employee'}
+                                    onClick={() => changeEmployeeStatus(employee)}
+                                    className={`inline-flex h-6 w-11 items-center rounded-full p-1 transition-colors ${employee.status === 'Active' ? 'bg-emerald-500' : 'bg-zinc-300'}`}
+                                >
+                                    <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${employee.status === 'Active' ? 'translate-x-5' : 'translate-x-0'}`} />
                                 </button>
                             </div>} />}
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
