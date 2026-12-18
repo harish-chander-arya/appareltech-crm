@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, Check, ChevronDown, ChevronRight, Clock, Download, Filter, Kanban, LayoutDashboard, LogOut, Plus, RefreshCw, Search, Shield, ShoppingBag, Target, Trash2, Users, Wallet, X, CalendarDays, Crown, Settings, Smartphone } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, BarChart, Bar } from 'recharts';
 const stages = ['New Enquiry', 'Contacted', 'Requirement Understood', 'Product Demonstration / Details Shared', 'Quotation Sent', 'Negotiation', 'Follow-up Pending', 'Won / Converted', 'On Hold', 'Lost'];
@@ -8,7 +8,6 @@ const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency',
 type Data = any;
 export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: string }) {
     const pathname = usePathname();
-    const router = useRouter();
     const [data, setData] = useState<Data>(null), [tab, setTab] = useState(initialTab), [loading, setLoading] = useState(true), [error, setError] = useState(''), [query, setQuery] = useState(''), [modal, setModal] = useState(''), [editing, setEditing] = useState<any>(null), [form, setForm] = useState<any>({}), [busy, setBusy] = useState(false), [login, setLogin] = useState({ username: '', password: '' }), [pw, setPw] = useState(''), [mustChange, setMustChange] = useState(false);
     const [employeeEditing, setEmployeeEditing] = useState<any>(null);
     const [employeeFormOpen, setEmployeeFormOpen] = useState(false);
@@ -66,7 +65,7 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
     }, [pathname]);
     function selectTab(nextTab: string) {
         setTab(nextTab);
-        if (pathname !== `/${nextTab}`) router.push(`/${nextTab}`);
+        if (pathname !== `/${nextTab}`) window.history.pushState(null, '', `/${nextTab}`);
     }
     async function signIn(e: any) { e.preventDefault(); setBusy(true); try { const fp = localStorage.getItem('atcrm_fp') || crypto.randomUUID() + navigator.userAgent.slice(0, 24); localStorage.setItem('atcrm_fp', fp); const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...login, fingerprint: fp, deviceName: navigator.platform, browser: navigator.userAgent, os: navigator.platform }) }); const j = await r.json(); if (!r.ok) throw new Error(j.message); if (j.mustChangePassword) { setMustChange(true); return; } await load(); } catch (e: any) { setError(e.message); } finally { setBusy(false) } }
     async function logout() { await fetch('/api/auth/logout', { method: 'POST' }); setData(null); setMustChange(false); setError(''); }
