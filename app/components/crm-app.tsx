@@ -1,10 +1,31 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, Check, ChevronDown, ChevronRight, Clock, Download, Filter, Kanban, LayoutDashboard, LogOut, Pencil, Plus, RefreshCw, Search, Shield, ShoppingBag, Target, Trash2, Users, Wallet, X, CalendarDays, Crown, Settings, Smartphone } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, Check, ChevronDown, ChevronRight, Clock, Download, Filter, Kanban, LayoutDashboard, LogOut, Pencil, Plus, RefreshCw, Search, Shield, ShoppingBag, Target, Trash2, Users, Wallet, X, CalendarDays, Crown, Settings, Smartphone, Eye, EyeOff, Truck, type LucideIcon } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, BarChart, Bar } from 'recharts';
+const ledgerColors = {
+    view: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100',
+    dispatch: 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100',
+    edit: 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100',
+    delete: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100',
+    payment: 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100',
+};
+
+function LedgerButton({ label, icon: Icon, onClick, disabled, expanded, tone }: {
+    label: string; icon: LucideIcon; onClick: () => void; disabled?: boolean;
+    expanded?: boolean; tone: keyof typeof ledgerColors;
+}) {
+    const color = ledgerColors[tone];
+    return <button type="button" title={label} aria-label={label} aria-expanded={expanded}
+        disabled={disabled} onClick={onClick}
+        className={'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:ring-2 focus-visible:ring-zinc-500 disabled:opacity-50 ' + color}>
+        <Icon size={16} aria-hidden="true" />
+    </button>;
+}
+
 const stages = ['New Enquiry', 'Contacted', 'Requirement Understood', 'Product Demonstration / Details Shared', 'Quotation Sent', 'Negotiation', 'Follow-up Pending', 'Won / Converted', 'On Hold', 'Lost'];
 const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(v || 0);
+const ledgerMoney = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(v || 0);
 type Data = any;
 export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: string }) {
     const pathname = usePathname();
@@ -86,13 +107,40 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
         setWholesalerModal(action);
     }
 
-    async function saveWholesalerEntry(e: any) {
-        e.preventDefault();
+    function ledgerActions(account: any, kind: 'Account' | 'Dispatch' | 'Payment', row: any) {
+        const target = { id: row.id, wholesalerId: account.wholesalerId };
+        const action = kind === 'Account' ? 'createAccount' : kind === 'Dispatch' ? 'createDispatch' : 'receivePayment';
+        function edit() {
+            const fields = kind === 'Account'
+                ? ['name', 'mobile', 'address', 'salesperson', 'notes']
+                : kind === 'Dispatch' ? ['dispatchDate', 'invoiceNumber', 'description', 'totalAmount', 'notes']
+                : ['paymentDate', 'amount', 'paymentMode', 'reference', 'notes'];
+            const values = Object.fromEntries(fields.map(key => [key, key.endsWith('Date') ? row[key].slice(0, 10) : row[key] ?? '']));
+            setWholesalerForm({ ...target, ...values, action: 'edit' + kind });
+            setWholesalerModal(action);
+        }
+        function remove() {
+            if (kind === 'Account' && (account.dispatches.length || account.payments.length)) {
+                alert('Only empty accounts can be deleted. Use View Ledger to review individual entries.');
+                return;
+            }
+            const detail = kind === 'Account' ? account.wholesalerId
+                : (row.dispatchId || row.paymentId) + ' for INR ' + Number(row.totalAmount ?? row.amount).toFixed(2);
+            if (confirm('Delete ' + kind.toLowerCase() + ' ' + detail + ' from ' + account.name + '? This cannot be undone.'))
+                void submitLedger({ ...target, action: 'delete' + kind });
+        }
+        return <>
+            <LedgerButton tone="edit" label={"Edit " + kind} icon={Pencil} disabled={busy} onClick={edit} />
+            <LedgerButton label={"Delete " + kind} icon={Trash2} tone="delete" disabled={busy} onClick={remove} />
+        </>;
+    }
+
+    async function submitLedger(payload: typeof wholesalerForm) {
         setBusy(true);
         try {
             const response = await fetch('/api/wholesalers', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(wholesalerForm),
+                body: JSON.stringify(payload),
             });
             const result = await response.json();
             if (!response.ok) throw new Error(result.message || 'Unable to save ledger entry.');
@@ -312,18 +360,26 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
                 <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
                     {[
                         ['Wholesalers', (data.wholesalers || []).length],
-                        ['Total Dispatched', money((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.totalDispatched || 0), 0))],
-                        ['Amount Received', money((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.totalReceived || 0), 0))],
-                        ['Outstanding', money((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.outstanding || 0), 0))],
+                        ['Total Dispatched', ledgerMoney((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.totalDispatched || 0), 0))],
+                        ['Amount Received', ledgerMoney((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.totalReceived || 0), 0))],
+                        ['Outstanding', ledgerMoney((data.wholesalers || []).reduce((n: number, w: any) => n + Number(w.summary?.outstanding || 0), 0))],
                     ].map(([label, value]: any) => <div className="panel p-4" key={label}><div className="text-xs font-semibold text-zinc-500">{label}</div><div className="text-xl font-bold mt-2">{value}</div></div>)}
                 </div>
                 <section className="panel overflow-hidden">
                     <div className="p-5 border-b"><h2 className="font-bold text-sm">Wholesaler accounts</h2><p className="text-xs text-zinc-500 mt-1">Credit dispatches, receipts, outstanding balances and advance payments. Receipts are adjusted FIFO.</p></div>
                     <div className="divide-y">{filtered(data.wholesalers || []).map((w: any) => <div key={w.wholesalerId} className="p-4 sm:p-5">
                         <div className="flex flex-wrap justify-between gap-3"><div><div className="font-bold text-sm">{w.name}</div><div className="text-xs text-zinc-500 mt-1">{w.mobile || 'No mobile'} · Assigned: {w.salesperson}</div><div className="text-[10px] text-zinc-400 mt-1">{w.wholesalerId}{w.address ? ` · ${w.address}` : ''}</div></div>
-                        <div className="flex flex-wrap gap-2"><button className="btn border" onClick={() => setSelectedWholesalerId(selectedWholesalerId === w.wholesalerId ? '' : w.wholesalerId)}>{selectedWholesalerId === w.wholesalerId ? 'Hide Ledger' : 'View Ledger'}</button><button className="btn border" onClick={() => openWholesalerModal('createDispatch', w)}><Plus size={13}/> Dispatch</button><button className="btn btn-primary" onClick={() => openWholesalerModal('receivePayment', w)}><Wallet size={13}/> Receive Payment</button></div></div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">{[['Dispatched', w.summary?.totalDispatched], ['Received', w.summary?.totalReceived], ['Outstanding', w.summary?.outstanding], ['Advance', w.summary?.advance]].map(([label, value]: any) => <div key={label} className="rounded-lg bg-zinc-50 p-3"><div className="text-[10px] text-zinc-500">{label}</div><div className="text-sm font-bold mt-1">{money(Number(value || 0))}</div></div>)}</div>
-                        {selectedWholesalerId === w.wholesalerId && <div className="mt-5 grid xl:grid-cols-2 gap-4"><div><h3 className="font-bold text-xs mb-2">Dispatch history</h3><RecordTable rows={w.dispatches || []} columns={['dispatchId', 'dispatchDate', 'invoiceNumber', 'description', 'totalAmount', 'allocatedAmount', 'outstanding']} currency="totalAmount" /></div><div><h3 className="font-bold text-xs mb-2">Payment history</h3><RecordTable rows={w.payments || []} columns={['paymentId', 'paymentDate', 'amount', 'allocatedAmount', 'advanceAmount', 'paymentMode', 'reference']} currency="amount" /></div></div>}
+                        <div className="flex items-center gap-1.5" role="group" aria-label={w.name}>
+                            <LedgerButton tone="view" label={selectedWholesalerId === w.wholesalerId ? 'Hide Ledger' : 'View Ledger'}
+                                icon={selectedWholesalerId === w.wholesalerId ? EyeOff : Eye}
+                                expanded={selectedWholesalerId === w.wholesalerId}
+                                onClick={() => setSelectedWholesalerId(selectedWholesalerId === w.wholesalerId ? '' : w.wholesalerId)} />
+                            <LedgerButton tone="dispatch" label="Dispatch" icon={Truck} onClick={() => openWholesalerModal('createDispatch', w)} />
+                            {ledgerActions(w, 'Account', w)}
+                            <LedgerButton label="Receive Payment" icon={Wallet} tone="payment" onClick={() => openWholesalerModal('receivePayment', w)} />
+                        </div></div>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4">{[['Dispatched', w.summary?.totalDispatched], ['Received', w.summary?.totalReceived], ['Outstanding', w.summary?.outstanding], ['Advance', w.summary?.advance]].map(([label, value]: any) => <div key={label} className="rounded-lg bg-zinc-50 p-3"><div className="text-[10px] text-zinc-500">{label}</div><div className="text-sm font-bold mt-1">{ledgerMoney(Number(value || 0))}</div></div>)}</div>
+                        {selectedWholesalerId === w.wholesalerId && <div className="mt-5 space-y-5"><div><h3 className="font-bold text-xs mb-2">Dispatch history</h3><RecordTable ledger actions={(row: any) => ledgerActions(w, 'Dispatch', row)} rows={w.dispatches || []} columns={['dispatchId', 'dispatchDate', 'invoiceNumber', 'description', 'totalAmount', 'allocatedAmount', 'outstanding']} currency="totalAmount" /></div><div><h3 className="font-bold text-xs mb-2">Payment history</h3><RecordTable ledger actions={(row: any) => ledgerActions(w, 'Payment', row)} rows={w.payments || []} columns={['paymentId', 'paymentDate', 'amount', 'allocatedAmount', 'advanceAmount', 'paymentMode', 'reference']} currency="amount" /></div></div>}
                     </div>)}{!(data.wholesalers || []).length && <div className="p-10 text-center text-sm text-zinc-400">No wholesaler accounts yet. Add your first wholesaler to start tracking credit.</div>}</div>
                 </section>
             </div>}
@@ -433,7 +489,7 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
                 </div>
             </nav>
         </main>
-        {wholesalerModal && <div className="fixed inset-0 z-[60] bg-black/40 p-4 grid place-items-center"><form onSubmit={saveWholesalerEntry} className="panel w-full max-w-xl max-h-[90vh] overflow-y-auto p-5"><div className="flex justify-between items-center mb-4"><h2 className="font-bold">{wholesalerModal === 'createAccount' ? 'Add Wholesaler' : wholesalerModal === 'createDispatch' ? 'Record Material Dispatch' : 'Receive Payment'}</h2><button type="button" onClick={() => setWholesalerModal('')}><X size={18}/></button></div>
+        {wholesalerModal && <div className="fixed inset-0 z-[60] bg-black/40 p-4 grid place-items-center"><form onSubmit={e => { e.preventDefault(); void submitLedger(wholesalerForm); }} className="panel w-full max-w-xl max-h-[90vh] overflow-y-auto p-5"><div className="flex justify-between items-center mb-4"><h2 className="font-bold">{wholesalerForm.id ? (wholesalerModal === 'createAccount' ? 'Edit Wholesaler' : wholesalerModal === 'createDispatch' ? 'Edit Dispatch' : 'Edit Payment') : wholesalerModal === 'createAccount' ? 'Add Wholesaler' : wholesalerModal === 'createDispatch' ? 'Record Material Dispatch' : 'Receive Payment'}</h2><button type="button" onClick={() => setWholesalerModal('')}><X size={18}/></button></div>
             <div className="grid sm:grid-cols-2 gap-3">{(wholesalerModal === 'createAccount' ? ['name', 'mobile', 'address', 'salesperson', 'notes'] : wholesalerModal === 'createDispatch' ? ['dispatchDate', 'invoiceNumber', 'description', 'totalAmount', 'notes'] : ['paymentDate', 'amount', 'paymentMode', 'reference', 'notes']).map((key: string) => <label key={key} className="text-[11px] font-semibold text-zinc-600">{key.replace(/([A-Z])/g, ' $1').replace(/^./, x => x.toUpperCase())}{key === 'salesperson' ? <select className="field mt-1" value={wholesalerForm.salesperson || ''} onChange={e => setWholesalerForm({ ...wholesalerForm, salesperson: e.target.value })} required disabled={data.user?.role === 'Salesperson'}><option value="">Select Salesperson</option>{(data.salespersons || []).map((sp: any) => <option key={sp.fullName} value={sp.fullName}>{sp.fullName}</option>)}</select> : key === 'notes' || key === 'address' || key === 'description' ? <textarea className="field mt-1" rows={2} required={key === 'description'} value={wholesalerForm[key] || ''} onChange={e => setWholesalerForm({ ...wholesalerForm, [key]: e.target.value })}/> : <input className="field mt-1" type={['dispatchDate', 'paymentDate'].includes(key) ? 'date' : ['amount', 'totalAmount'].includes(key) ? 'number' : 'text'} min={['amount', 'totalAmount'].includes(key) ? '0.01' : undefined} step={['amount', 'totalAmount'].includes(key) ? '0.01' : undefined} value={wholesalerForm[key] ?? ''} onChange={e => setWholesalerForm({ ...wholesalerForm, [key]: e.target.value })} required={['name', 'dispatchDate', 'description', 'totalAmount', 'paymentDate', 'amount'].includes(key)} />}</label>)}</div>
             <p className="text-[10px] text-zinc-500 mt-3">{wholesalerModal === 'receivePayment' ? 'Payment will automatically clear the oldest pending dispatch first. Any extra amount is saved as advance.' : wholesalerModal === 'createDispatch' ? 'Available advance will automatically be adjusted against this dispatch.' : 'Select the salesperson responsible for this wholesaler account.'}</p>
             <div className="flex justify-end gap-2 mt-5"><button type="button" onClick={() => setWholesalerModal('')} className="btn border">Cancel</button><button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div></form></div>}
@@ -441,4 +497,4 @@ export default function CrmApp({ initialTab = 'dashboard' }: { initialTab?: stri
     </div>
 }
 function Metric({ label, value }: any) { return <div className="rounded-xl bg-zinc-50 p-4"><div className="text-xs text-zinc-500">{label}</div><div className="text-2xl font-bold mt-2">{value}</div></div> }
-function RecordTable({ rows, columns, currency, actions }: any) { const val = (r: any, k: string) => k.split('.').reduce((a: any, b: string) => a?.[b], r); return <div className="overflow-x-auto"><table className="table w-full"><thead><tr>{columns.map((c: string) => <th key={c}>{c.replace(/([A-Z])/g, ' $1')}</th>)}{actions && <th>Actions</th>}</tr></thead><tbody>{rows.length ? rows.map((r: any, i: number) => <tr key={r.id || r.leadId || r.followUpId || r.transactionId || i}>{columns.map((c: string) => <td key={c}>{c === currency || ['ltv', 'target', 'revenue', 'orderValue', 'allocatedAmount', 'outstanding', 'advanceAmount'].includes(c) && typeof val(r, c) === 'number' ? money(Number(val(r, c))) : String(val(r, c) ?? '—')}</td>)}{actions && <td><div className="flex gap-3 items-center">{actions(r)}</div></td>}</tr>) : <tr><td colSpan={columns.length + 1} className="text-center text-zinc-400 py-8">No records found</td></tr>}</tbody></table></div> }
+function RecordTable({ rows, columns, currency, actions, ledger }: any) { const val = (r: any, k: string) => k.split('.').reduce((a: any, b: string) => a?.[b], r); return <div className="overflow-x-auto"><table className="table w-full"><thead><tr>{columns.map((c: string) => <th key={c}>{c.replace(/([A-Z])/g, ' $1')}</th>)}{actions && <th>Actions</th>}</tr></thead><tbody>{rows.length ? rows.map((r: any, i: number) => <tr key={r.id || r.leadId || r.followUpId || r.transactionId || i}>{columns.map((c: string) => <td key={c}>{c === currency || ['ltv', 'target', 'revenue', 'orderValue', 'allocatedAmount', 'outstanding', 'advanceAmount'].includes(c) && typeof val(r, c) === 'number' ? (ledger ? ledgerMoney : money)(Number(val(r, c))) : ledger && c.endsWith("Date") ? String(val(r, c)).slice(0, 10) : String(val(r, c) ?? '—')}</td>)}{actions && <td><div className="flex gap-3 items-center">{actions(r)}</div></td>}</tr>) : <tr><td colSpan={columns.length + 1} className="text-center text-zinc-400 py-8">No records found</td></tr>}</tbody></table></div> }

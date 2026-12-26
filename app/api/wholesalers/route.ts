@@ -1,3 +1,4 @@
+import { allocateFIFO } from '@/lib/ledger';
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
@@ -19,14 +20,14 @@ const dispatchInput = z.object({
   dispatchDate: z.string().min(1),
   invoiceNumber: z.string().trim().max(100).optional().nullable(),
   description: z.string().trim().min(1).max(1000),
-  totalAmount: z.coerce.number().positive().max(999999999999),
+  totalAmount: z.coerce.number().min(0.01).multipleOf(0.01).max(999999999999),
   notes: z.string().trim().max(2000).optional().nullable(),
 });
 const paymentInput = z.object({
   action: z.literal('receivePayment'),
   wholesalerId: z.string().min(1),
   paymentDate: z.string().min(1),
-  amount: z.coerce.number().positive().max(999999999999),
+  amount: z.coerce.number().min(0.01).multipleOf(0.01).max(999999999999),
   paymentMode: z.string().trim().max(50).optional().nullable(),
   reference: z.string().trim().max(150).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
@@ -37,47 +38,30 @@ const toPaise = (value: Prisma.Decimal | number | string) => Math.round(Number(v
 const fromPaise = (value: number) => new Prisma.Decimal((value / 100).toFixed(2));
 const makeId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 12).toUpperCase()}`;
 
-async function allocatePaymentToDispatches(tx: Prisma.TransactionClient, paymentId: string, wholesalerId: string, amountPaise: number, paymentDate: Date) {
-  let remaining = amountPaise;
-  const dispatches = await tx.wholesalerDispatch.findMany({
-    where: { wholesalerId, dispatchDate: { lte: paymentDate } },
-    include: { allocations: true },
-    orderBy: [{ dispatchDate: 'asc' }, { createdAt: 'asc' }],
-  });
-  for (const dispatch of dispatches) {
-    if (remaining <= 0) break;
-    const allocated = dispatch.allocations.reduce((sum, a) => sum + toPaise(a.amount), 0);
-    const due = Math.max(0, toPaise(dispatch.totalAmount) - allocated);
-    const applied = Math.min(due, remaining);
-    if (applied > 0) {
-      await tx.wholesalerPaymentAllocation.create({
-        data: { paymentId, dispatchId: dispatch.id, amount: fromPaise(applied) },
-      });
-      remaining -= applied;
-    }
-  }
-  return remaining; // Any remainder is account advance.
-}
+const target = z.object({ wholesalerId: z.string().min(1), id: z.string().min(1) });
+const correction = z.discriminatedUnion('action', [
+  accountInput.merge(target).extend({ action: z.literal('editAccount') }),
+  dispatchInput.merge(target).extend({ action: z.literal('editDispatch') }),
+  paymentInput.merge(target).extend({ action: z.literal('editPayment') }),
+  target.extend({ action: z.literal('deleteAccount') }),
+  target.extend({ action: z.literal('deleteDispatch') }),
+  target.extend({ action: z.literal('deletePayment') }),
+]);
 
-async function applyExistingAdvanceToDispatch(tx: Prisma.TransactionClient, dispatchId: string, wholesalerId: string, dispatchAmountPaise: number) {
-  let due = dispatchAmountPaise;
-  const payments = await tx.wholesalerPayment.findMany({
-    where: { wholesalerId },
-    include: { allocations: true },
-    orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
+async function rebuildLedger(tx: Prisma.TransactionClient, wholesalerId: string) {
+  const dispatches = await tx.wholesalerDispatch.findMany({
+    where: { wholesalerId }, orderBy: [{ dispatchDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
-  for (const payment of payments) {
-    if (due <= 0) break;
-    const allocated = payment.allocations.reduce((sum, a) => sum + toPaise(a.amount), 0);
-    const availableAdvance = Math.max(0, toPaise(payment.amount) - allocated);
-    const applied = Math.min(availableAdvance, due);
-    if (applied > 0) {
-      await tx.wholesalerPaymentAllocation.create({
-        data: { paymentId: payment.id, dispatchId, amount: fromPaise(applied) },
-      });
-      due -= applied;
-    }
-  }
+  const payments = await tx.wholesalerPayment.findMany({
+    where: { wholesalerId }, orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  });
+  const rows = allocateFIFO(
+    dispatches.map(d => ({ id: d.id, paise: toPaise(d.totalAmount) })),
+    payments.map(p => ({ id: p.id, paise: toPaise(p.amount) })),
+  );
+  if (rows.length) await tx.wholesalerPaymentAllocation.createMany({
+    data: rows.map(({ dispatchId, paymentId, paise }) => ({ dispatchId, paymentId, amount: fromPaise(paise) })),
+  });
 }
 
 export async function GET() {
@@ -182,50 +166,79 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, account });
     }
 
-    if (body?.action === 'createDispatch') {
-      const input = dispatchInput.parse(body);
-      const account = await db.wholesaler.findUnique({ where: { wholesalerId: input.wholesalerId } });
-      if (!account || !canSeeSalesperson(user, account.salesperson)) return NextResponse.json({ message: 'Wholesaler not found or access denied.' }, { status: 403 });
-      const date = new Date(input.dispatchDate);
-      if (Number.isNaN(date.getTime())) return NextResponse.json({ message: 'Invalid dispatch date.' }, { status: 400 });
-      const dispatch = await db.$transaction(async (tx) => {
-        const created = await tx.wholesalerDispatch.create({
-          data: {
-            dispatchId: makeId('DSP'), wholesalerId: account.id, dispatchDate: date,
+    const input = body?.action === 'createDispatch' ? dispatchInput.parse(body)
+      : body?.action === 'receivePayment' ? paymentInput.parse(body) : correction.parse(body);
+    return await db.$transaction(async tx => {
+      const account = await tx.wholesaler.findUnique({ where: { wholesalerId: input.wholesalerId } });
+      if (!account || !canSeeSalesperson(user, account.salesperson))
+        return NextResponse.json({ message: 'Wholesaler not found or access denied.' }, { status: 403 });
+
+      const where = { wholesalerId: account.id };
+      let details = account.wholesalerId;
+      let result = {};
+      if (input.action === 'editAccount' || input.action === 'deleteAccount') {
+        if (account.id !== input.id) return NextResponse.json({ message: 'Account mismatch.' }, { status: 400 });
+        if (input.action === 'deleteAccount') {
+          if (await tx.wholesalerDispatch.count({ where }) || await tx.wholesalerPayment.count({ where }))
+            return NextResponse.json({ message: 'Only empty accounts can be deleted. Review the ledger first.' }, { status: 409 });
+          await tx.wholesaler.delete({ where: { id: account.id } });
+        } else {
+          const salesperson = user.role === 'Salesperson' ? account.salesperson : input.salesperson;
+          if (!salesperson || (salesperson !== account.salesperson && !await tx.user.findFirst({
+            where: { fullName: salesperson, role: 'Salesperson', status: 'Active' },
+          }))) return NextResponse.json({ message: 'Select an active salesperson.' }, { status: 400 });
+          await tx.wholesaler.update({ where: { id: account.id }, data: {
+            name: input.name, mobile: input.mobile || null, address: input.address || null,
+            notes: input.notes || null, salesperson,
+          } });
+        }
+      } else {
+        // Restrictive foreign keys require clearing allocations before deleting an entry.
+        await tx.wholesalerPaymentAllocation.deleteMany({ where: { payment: where } });
+        if (input.action === 'deleteDispatch' || input.action === 'deletePayment') {
+          const match = { ...where, id: input.id };
+          if (input.action === 'deleteDispatch') {
+            const old = await tx.wholesalerDispatch.delete({ where: match });
+            details += ' ' + old.dispatchId + ' INR ' + old.totalAmount;
+          } else {
+            const old = await tx.wholesalerPayment.delete({ where: match });
+            details += ' ' + old.paymentId + ' INR ' + old.amount;
+          }
+        } else if (input.action === 'createDispatch' || input.action === 'editDispatch') {
+          const data = {
+            dispatchDate: new Date(z.string().date().parse(input.dispatchDate)),
             invoiceNumber: input.invoiceNumber || null, description: input.description,
-            totalAmount: new Prisma.Decimal(input.totalAmount.toFixed(2)), notes: input.notes || null,
-          },
-        });
-        await applyExistingAdvanceToDispatch(tx, created.id, account.id, toPaise(created.totalAmount));
-        return created;
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-      await audit(user, 'WHOLESALER_DISPATCH_CREATED', 'Success', `${account.wholesalerId}: ${dispatch.dispatchId}`);
-      return NextResponse.json({ success: true, dispatch });
-    }
-
-    if (body?.action === 'receivePayment') {
-      const input = paymentInput.parse(body);
-      const account = await db.wholesaler.findUnique({ where: { wholesalerId: input.wholesalerId } });
-      if (!account || !canSeeSalesperson(user, account.salesperson)) return NextResponse.json({ message: 'Wholesaler not found or access denied.' }, { status: 403 });
-      const date = new Date(input.paymentDate);
-      if (Number.isNaN(date.getTime())) return NextResponse.json({ message: 'Invalid payment date.' }, { status: 400 });
-      const payment = await db.$transaction(async (tx) => {
-        const created = await tx.wholesalerPayment.create({
-          data: {
-            paymentId: makeId('PAY'), wholesalerId: account.id, paymentDate: date,
-            amount: new Prisma.Decimal(input.amount.toFixed(2)), paymentMode: input.paymentMode || null,
+            totalAmount: fromPaise(toPaise(input.totalAmount)), notes: input.notes || null,
+          };
+          const dispatch = input.action === 'createDispatch'
+            ? await tx.wholesalerDispatch.create({ data: { ...where, ...data, dispatchId: makeId('DSP') } })
+            : await tx.wholesalerDispatch.update({ where: { ...where, id: input.id }, data });
+          details += ' ' + dispatch.dispatchId + ' INR ' + dispatch.totalAmount;
+          result = { dispatch };
+        } else if (input.action === 'receivePayment' || input.action === 'editPayment') {
+          const data = {
+            paymentDate: new Date(z.string().date().parse(input.paymentDate)),
+            amount: fromPaise(toPaise(input.amount)), paymentMode: input.paymentMode || null,
             reference: input.reference || null, notes: input.notes || null,
-          },
-        });
-        await allocatePaymentToDispatches(tx, created.id, account.id, toPaise(created.amount), date);
-        return created;
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-      await audit(user, 'WHOLESALER_PAYMENT_RECEIVED', 'Success', `${account.wholesalerId}: ${payment.paymentId}`);
-      return NextResponse.json({ success: true, payment });
-    }
-
-    return NextResponse.json({ message: 'Unsupported wholesaler action.' }, { status: 400 });
+          };
+          const payment = input.action === 'receivePayment'
+            ? await tx.wholesalerPayment.create({ data: { ...where, ...data, paymentId: makeId('PAY') } })
+            : await tx.wholesalerPayment.update({ where: { ...where, id: input.id }, data });
+          details += ' ' + payment.paymentId + ' INR ' + payment.amount;
+          result = { payment };
+        }
+        await rebuildLedger(tx, account.id);
+      }
+      await tx.activityLog.create({ data: {
+        logId: makeId('LOG'), userId: user.userId, username: user.username, role: user.role,
+        eventType: 'WHOLESALER_' + input.action.replace(/([A-Z])/g, '_$1').toUpperCase(),
+        actionStatus: 'Success', details,
+      } });
+      return NextResponse.json({ success: true, ...result });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2025', 'P2034', 'P2003'].includes(error.code))
+      return NextResponse.json({ message: 'The ledger changed or the entry is unavailable. Refresh and try again.' }, { status: 409 });
     console.error('Wholesaler ledger POST error:', error);
     const message = error instanceof Error ? error.message : 'Save failed';
     const status = message === 'UNAUTHORIZED' ? 401 : error instanceof z.ZodError ? 400 : 500;
