@@ -8,6 +8,16 @@ datasource db {
 }
 
 model User {
+  viaOwnershipMembership_employee OwnershipMembership[] @relation("OwnershipMembership_employee")
+  viaOwnershipManagerGrant_employee OwnershipManagerGrant[] @relation("OwnershipManagerGrant_employee")
+  viaOwnershipAccess_employee OwnershipAccess? @relation("OwnershipAccess_employee")
+  viaOwnershipEvidence_candidate OwnershipEvidence[] @relation("OwnershipEvidence_candidate")
+  viaOwnershipRequest_manager OwnershipRequest[] @relation("OwnershipRequest_manager")
+  viaOwnershipRequest_previousOwner OwnershipRequest[] @relation("OwnershipRequest_previousOwner")
+  viaOwnershipRequest_target OwnershipRequest[] @relation("OwnershipRequest_target")
+  viaOwnershipDecision_actor OwnershipDecision[] @relation("OwnershipDecision_actor")
+  viaOwnershipEvent_owner OwnershipEvent[] @relation("OwnershipEvent_owner")
+  viaOwnershipAudit_actor OwnershipAudit[] @relation("OwnershipAudit_actor")
   id                 String    @id @default(cuid())
   userId             String    @unique
   username           String    @unique
@@ -204,6 +214,11 @@ model CrmSetting {
 // Wholesaler credit ledger. Payment allocations are immutable ledger links used
 // for FIFO settlement; do not store a manually editable running balance.
 model Wholesaler {
+  viaOwnershipCase_account OwnershipCase[] @relation("OwnershipCase_account")
+  viaOwnershipScope_account OwnershipScope? @relation("OwnershipScope_account")
+  viaOwnershipRequest_account OwnershipRequest[] @relation("OwnershipRequest_account")
+  viaOwnershipEvent_account OwnershipEvent[] @relation("OwnershipEvent_account")
+  viaOwnershipAudit_account OwnershipAudit[] @relation("OwnershipAudit_account")
   id           String               @id @default(cuid())
   wholesalerId String               @unique
   name         String
@@ -214,6 +229,7 @@ model Wholesaler {
   active       Boolean              @default(true)
   dispatches   WholesalerDispatch[]
   payments     WholesalerPayment[]
+  ledgerCorrections WholesalerLedgerCorrection[]
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
 
@@ -231,10 +247,12 @@ model WholesalerDispatch {
   description   String
   totalAmount   Decimal                       @db.Decimal(14, 2)
   notes         String?
+  voidedAt      DateTime?                     @db.Timestamptz(3)
   allocations   WholesalerPaymentAllocation[]
   createdAt     DateTime                      @default(now())
 
   @@index([wholesalerId, dispatchDate, createdAt])
+  @@index([wholesalerId, voidedAt])
 }
 
 model WholesalerPayment {
@@ -247,10 +265,12 @@ model WholesalerPayment {
   paymentMode  String?
   reference    String?
   notes        String?
+  voidedAt     DateTime?                     @db.Timestamptz(3)
   allocations  WholesalerPaymentAllocation[]
   createdAt    DateTime                      @default(now())
 
   @@index([wholesalerId, paymentDate, createdAt])
+  @@index([wholesalerId, voidedAt])
 }
 
 model WholesalerPaymentAllocation {
@@ -264,4 +284,224 @@ model WholesalerPaymentAllocation {
 
   @@index([paymentId])
   @@index([dispatchId])
+}
+
+model WholesalerLedgerCorrection {
+  id               String     @id @default(cuid())
+  operationId      String     @unique
+  accountId        String
+  account          Wholesaler @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  targetType       String
+  targetId         String
+  action           String
+  reason           String?
+  actorId          String
+  actorUsername    String
+  actorRole        String
+  payloadDigest    String
+  beforeData       Json?
+  afterData        Json?
+  beforeAllocations Json?
+  afterAllocations  Json?
+  createdAt        DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId, createdAt, id])
+  @@index([targetType, targetId, createdAt])
+}
+
+model OwnershipTeam {
+  id String @id @default(cuid())
+  publicId String @unique @default(uuid())
+  name String
+  active Boolean @default(false)
+  revision BigInt @default(1)
+  viaOwnershipMembership_team OwnershipMembership[] @relation("OwnershipMembership_team")
+  viaOwnershipManagerGrant_team OwnershipManagerGrant[] @relation("OwnershipManagerGrant_team")
+  viaOwnershipScope_team OwnershipScope[] @relation("OwnershipScope_team")
+  viaOwnershipRequest_team OwnershipRequest[] @relation("OwnershipRequest_team")
+  viaOwnershipEvent_team OwnershipEvent[] @relation("OwnershipEvent_team")
+}
+
+model OwnershipMembership {
+  id String @id @default(cuid())
+  teamId String
+  team OwnershipTeam @relation("OwnershipMembership_team", fields: [teamId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  employeeId String
+  employee User @relation("OwnershipMembership_employee", fields: [employeeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  validFrom DateTime @db.Timestamptz(3)
+  validTo DateTime? @db.Timestamptz(3)
+  authorityRef String
+  revision BigInt @default(1)
+  @@unique([employeeId, teamId, validFrom])
+  @@index([teamId, employeeId, validFrom])
+}
+
+model OwnershipManagerGrant {
+  id String @id @default(cuid())
+  teamId String
+  team OwnershipTeam @relation("OwnershipManagerGrant_team", fields: [teamId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  employeeId String
+  employee User @relation("OwnershipManagerGrant_employee", fields: [employeeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  validFrom DateTime @db.Timestamptz(3)
+  validTo DateTime? @db.Timestamptz(3)
+  authorityRef String
+  revision BigInt @default(1)
+  @@unique([employeeId, teamId, validFrom])
+  @@index([teamId, employeeId, validFrom])
+}
+
+model OwnershipAccess {
+  id String @id @default(cuid())
+  employeeId String @unique
+  employee User @relation("OwnershipAccess_employee", fields: [employeeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  policyVersion BigInt
+  revision BigInt @default(1)
+}
+
+model OwnershipCase {
+  id String @id @default(cuid())
+  accountId String
+  account Wholesaler @relation("OwnershipCase_account", fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  classification String
+  question String
+  state String
+  sourceCutoff DateTime @db.Timestamptz(3)
+  legacyRef String
+  evidenceDigest String
+  supersedesId String? @unique
+  supersedes OwnershipCase? @relation("OwnershipCase_supersedes", fields: [supersedesId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revision BigInt @default(1)
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  viaOwnershipCase_supersedes OwnershipCase? @relation("OwnershipCase_supersedes")
+  viaOwnershipEvidence_review OwnershipEvidence[] @relation("OwnershipEvidence_review")
+  viaOwnershipScope_review OwnershipScope[] @relation("OwnershipScope_review")
+  viaOwnershipRequest_review OwnershipRequest[] @relation("OwnershipRequest_review")
+  @@index([accountId, state])
+}
+
+model OwnershipEvidence {
+  id String @id @default(cuid())
+  reviewId String
+  review OwnershipCase @relation("OwnershipEvidence_review", fields: [reviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  caseRevision BigInt
+  kind String
+  restrictedRef String
+  issuer String
+  digest String
+  candidateId String?
+  candidate User? @relation("OwnershipEvidence_candidate", fields: [candidateId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  observedAt DateTime @db.Timestamptz(3)
+  validFrom DateTime? @db.Timestamptz(3)
+  validTo DateTime? @db.Timestamptz(3)
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  @@index([reviewId, caseRevision])
+}
+
+model OwnershipScope {
+  id String @id @default(cuid())
+  accountId String @unique
+  account Wholesaler @relation("OwnershipScope_account", fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  teamId String?
+  team OwnershipTeam? @relation("OwnershipScope_team", fields: [teamId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  teamAuthorityRef String?
+  classification String
+  reviewId String
+  review OwnershipCase @relation("OwnershipScope_review", fields: [reviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  currentEventId String? @unique
+  currentEvent OwnershipEvent? @relation("OwnershipScope_currentEvent", fields: [currentEventId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revision BigInt @default(1)
+  @@index([teamId, classification])
+}
+
+model OwnershipRequest {
+  id String @id @default(cuid())
+  publicId String @unique @default(uuid())
+  accountId String
+  account Wholesaler @relation("OwnershipRequest_account", fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reviewId String
+  review OwnershipCase @relation("OwnershipRequest_review", fields: [reviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  teamId String
+  team OwnershipTeam @relation("OwnershipRequest_team", fields: [teamId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  managerId String
+  manager User @relation("OwnershipRequest_manager", fields: [managerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  previousOwnerId String?
+  previousOwner User? @relation("OwnershipRequest_previousOwner", fields: [previousOwnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  targetId String
+  target User @relation("OwnershipRequest_target", fields: [targetId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  operation String
+  reason String
+  submittedAt DateTime @default(now()) @db.Timestamptz(3)
+  requestedEffectiveAt DateTime? @db.Timestamptz(3)
+  status String @default("PENDING")
+  scopeRevision BigInt
+  caseRevision BigInt
+  authorityDigest String
+  evidenceDigest String
+  intentKey String
+  payloadDigest String
+  revision BigInt @default(1)
+  viaOwnershipDecision_request OwnershipDecision? @relation("OwnershipDecision_request")
+  viaOwnershipAudit_request OwnershipAudit[] @relation("OwnershipAudit_request")
+  @@unique([managerId, intentKey])
+  @@index([teamId, status, submittedAt, id])
+  @@index([status, submittedAt, id])
+}
+
+model OwnershipDecision {
+  id String @id @default(cuid())
+  requestId String @unique
+  request OwnershipRequest @relation("OwnershipDecision_request", fields: [requestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorId String
+  actor User @relation("OwnershipDecision_actor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorRole String
+  outcome String
+  rationale String
+  effectiveAt DateTime? @db.Timestamptz(3)
+  authorityRef String
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  viaOwnershipEvent_decision OwnershipEvent? @relation("OwnershipEvent_decision")
+}
+
+model OwnershipEvent {
+  id String @id @default(cuid())
+  accountId String
+  account Wholesaler @relation("OwnershipEvent_account", fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  teamId String
+  team OwnershipTeam @relation("OwnershipEvent_team", fields: [teamId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ownerId String
+  owner User @relation("OwnershipEvent_owner", fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  priorId String? @unique
+  prior OwnershipEvent? @relation("OwnershipEvent_prior", fields: [priorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  decisionId String @unique
+  decision OwnershipDecision @relation("OwnershipEvent_decision", fields: [decisionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sequence BigInt
+  effectiveAt DateTime @db.Timestamptz(3)
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  viaOwnershipScope_currentEvent OwnershipScope? @relation("OwnershipScope_currentEvent")
+  viaOwnershipEvent_prior OwnershipEvent? @relation("OwnershipEvent_prior")
+  @@unique([accountId, sequence])
+  @@unique([accountId, effectiveAt])
+  @@index([ownerId, accountId])
+}
+
+model OwnershipAudit {
+  id String @id @default(cuid())
+  actorId String
+  actor User @relation("OwnershipAudit_actor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actorRole String
+  operation String
+  accountId String?
+  account Wholesaler? @relation("OwnershipAudit_account", fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requestId String?
+  request OwnershipRequest? @relation("OwnershipAudit_request", fields: [requestId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subjectRef String
+  beforeRevision BigInt?
+  afterRevision BigInt?
+  outcome String
+  authorityRef String
+  correlationId String
+  ordinal Int
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  @@unique([correlationId, ordinal])
+  @@index([accountId, recordedAt])
 }
