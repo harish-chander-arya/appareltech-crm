@@ -3,12 +3,14 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { requireUser, audit, passwordHash } from '@/lib/security';
+import { requireUser, audit, lockEmployee, passwordHash } from '@/lib/security';
+import { loginIdentifier } from '@/lib/loginIdentifier';
 
 const roles = ['Super Admin', 'Manager', 'Salesperson'] as const;
 
 const usernameSchema = z
   .string()
+  .trim()
   .min(2)
   .max(50)
   .transform((value) => value.trim().toLowerCase());
@@ -25,7 +27,7 @@ const employeePageSize = 10;
 
 export async function GET(req: Request) {
   try {
-    await requireUser(['Super Admin']);
+    const actor = await requireUser(['Super Admin'], 'administration');
 
     const parsedPage = employeePageSchema.safeParse(
       new URL(req.url).searchParams.get('page') ?? '1'
@@ -56,13 +58,14 @@ export async function GET(req: Request) {
       db.user.count(),
     ]);
 
+    if ((await requireUser(['Super Admin'], 'administration')).id !== actor.id) throw Error('FORBIDDEN');
     return NextResponse.json({
       success: true,
       users,
       page,
       pageSize: employeePageSize,
       total,
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'UNAUTHORIZED' || message === 'FORBIDDEN') {
@@ -72,7 +75,7 @@ export async function GET(req: Request) {
       );
     }
 
-    console.error('Get employees error:', error);
+    console.error('Get employees error:');
     return NextResponse.json(
       { success: false, message: 'Unable to load employees.' },
       { status: 500 }
@@ -118,8 +121,9 @@ export async function POST(req: Request) {
       }
     }
 
-    const existing = await db.user.findUnique({
-      where: { username: body.username },
+    const userId = `USR-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const existing = await db.user.findFirst({
+      where: { OR: [loginIdentifier(body.username), loginIdentifier(userId)] }, select: { id: true },
     });
 
     if (existing) {
@@ -129,16 +133,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const userId = `USR-${randomUUID().slice(0, 8).toUpperCase()}`;
-
+    const hashedPassword = await passwordHash(body.password);
     const result = await db.$transaction(async (tx) => {
       const user = await tx.user.create({
+        select: { userId: true },
         data: {
           userId,
           username: body.username,
           fullName: body.fullName,
           role: body.role,
-          passwordHash: await passwordHash(body.password),
+          passwordHash: hashedPassword,
           mustChangePassword: true,
           monthlyTarget: body.monthlyTarget ?? 0,
         },
@@ -165,7 +169,7 @@ export async function POST(req: Request) {
       message: 'Employee created successfully.',
     });
   } catch (error) {
-    console.error('Create employee error:', error);
+    console.error('Create employee error:');
 
     const message =
       error instanceof Error ? error.message : '';
@@ -203,48 +207,29 @@ export async function PATCH(req: Request) {
         status: z.enum(['Approved', 'Rejected', 'Revoked']),
       }).parse(body);
 
-      const approvedAt = input.status === 'Approved' ? new Date() : null;
-      const device = await db.$transaction(async (tx) => {
-        const updatedDevice = await tx.device.update({
-          where: { deviceId: input.deviceId },
-          data: {
-            status: input.status,
-            approvedAt,
-            approvedBy: admin.username,
-          },
+      const expected = input.status === 'Revoked' ? 'Approved' : 'Pending';
+      const changed = await db.$transaction(async tx => {
+        const device = await tx.device.findUnique({
+          where: { deviceId: input.deviceId }, select: { userId: true, fingerprintHash: true },
         });
-
-        if (input.status === 'Approved') {
-          await tx.device.updateMany({
-            where: { userId: updatedDevice.userId, status: 'Pending' },
-            data: {
-              status: 'Approved',
-              approvedAt,
-              approvedBy: admin.username,
-            },
-          });
+        if (!device) return false;
+        await lockEmployee(tx, device.userId);
+        const result = await tx.device.updateMany({
+          where: { deviceId: input.deviceId, userId: device.userId, fingerprintHash: device.fingerprintHash, status: expected },
+          data: { status: input.status, approvedAt: input.status === 'Approved' ? new Date() : null,
+            approvedBy: admin.username },
+        });
+        if (result.count !== 1) return false;
+        if (input.status !== 'Approved') {
+          await tx.session.deleteMany({ where: { userId: device.userId, fingerprintHash: device.fingerprintHash } });
         }
-
-        return updatedDevice;
-      });
-
-      if (input.status !== 'Approved') {
-        await db.session.deleteMany({
-          where: { userId: device.userId },
-        });
-      }
-
-      await audit(
-        admin,
-        'DEVICE_STATUS_UPDATED',
-        'Success',
-        `${input.deviceId}: ${input.status}`
-      );
-
-      return NextResponse.json({
-        success: true,
-        message: `Device ${input.status.toLowerCase()} successfully.`,
-      });
+        await audit(admin, 'DEVICE_STATUS_UPDATED', 'Success', input.deviceId + ': ' + input.status, tx);
+        return true;
+      }, { isolationLevel: 'ReadCommitted' });
+      if (!changed) return NextResponse.json({
+        success: false, message: 'Device status changed or unavailable. Refresh and review the request again.',
+      }, { status: 409 });
+      return NextResponse.json({ success: true, message: 'Device ' + input.status.toLowerCase() + ' successfully.' });
     }
 
     // Update employee details.
@@ -256,6 +241,7 @@ export async function PATCH(req: Request) {
       }).parse(body);
 
       const existing = await db.user.findUnique({
+        select: { id:true, userId:true, fullName:true, role:true, monthlyTarget:true },
         where: { userId: input.userId },
       });
 
@@ -274,8 +260,9 @@ export async function PATCH(req: Request) {
       }
 
       const duplicateUsername = await db.user.findFirst({
+        select: { id:true },
         where: {
-          username: input.username,
+          ...loginIdentifier(input.username),
           NOT: { id: existing.id },
         },
       });
@@ -394,6 +381,7 @@ export async function PATCH(req: Request) {
       }
 
       const employee = await db.user.findUnique({
+        select: { id:true, userId:true, fullName:true, role:true, monthlyTarget:true },
         where: { userId: input.userId },
       });
 
@@ -451,6 +439,7 @@ export async function PATCH(req: Request) {
       }).parse(body);
 
       const employee = await db.user.findUnique({
+        select: { id:true, userId:true, fullName:true, role:true, monthlyTarget:true },
         where: { userId: input.userId },
       });
 
@@ -487,7 +476,7 @@ export async function PATCH(req: Request) {
       { status: 400 }
     );
   } catch (error) {
-    console.error('Admin employee API error:', error);
+
 
     const message =
       error instanceof Error ? error.message : '';
@@ -513,6 +502,7 @@ export async function PATCH(req: Request) {
       );
     }
 
+    console.error('Admin employee API error');
     return NextResponse.json(
       { success: false, message: 'Unable to complete employee action.' },
       { status: 400 }

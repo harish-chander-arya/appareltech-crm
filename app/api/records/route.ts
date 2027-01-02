@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { requireUser, canSeeSalesperson, audit } from '@/lib/security';
+import { syncLeadFollowUp } from '@/lib/workspace/syncLead';
 
 const input = z.object({
     type: z.enum(['lead', 'followUp', 'transaction']),
@@ -25,57 +26,6 @@ const stages = [
 
 const date = (v: any) => v ? new Date(v) : null;
 const num = (v: any) => Number(v) || 0;
-
-// Automatically synchronize a lead with its linked follow-up.
-async function syncLeadFollowUp(lead: any) {
-    const existing = await db.followUp.findUnique({
-        where: {
-            sourceLeadId: lead.leadId
-        }
-    });
-
-    if (lead.stage === 'Follow-up Pending') {
-        const payload = {
-            customerName: lead.customerName,
-            mobile: lead.mobile,
-            salesperson: lead.salesperson,
-            date: lead.dateReceived || new Date(),
-            nextDate: lead.nextFollowUp,
-            nextAction: 'Follow up with lead'
-        };
-
-        if (existing) {
-            await db.followUp.update({
-                where: {
-                    sourceLeadId: lead.leadId
-                },
-                data: payload
-            });
-        } else {
-            await db.followUp.create({
-                data: {
-                    ...payload,
-                    followUpId: `FU-${lead.leadId}`,
-                    sourceLeadId: lead.leadId,
-                    status: 'Upcoming'
-                }
-            });
-        }
-    } else if (
-        existing &&
-        existing.status !== 'Completed' &&
-        existing.status !== 'Cancelled'
-    ) {
-        await db.followUp.update({
-            where: {
-                sourceLeadId: lead.leadId
-            },
-            data: {
-                status: 'Cancelled'
-            }
-        });
-    }
-}
 
 // CREATE / EDIT RECORDS
 export async function POST(req: Request) {
@@ -106,6 +56,7 @@ export async function POST(req: Request) {
 
             if (b.id) {
                 const old = await db.lead.findUnique({
+                    select: { salesperson: true, stage: true },
                     where: { leadId: b.id }
                 });
 
@@ -148,7 +99,7 @@ export async function POST(req: Request) {
                     }
                 });
 
-            await syncLeadFollowUp(row);
+            await syncLeadFollowUp(row, db);
 
             await audit(
                 u,
@@ -161,6 +112,7 @@ export async function POST(req: Request) {
         } else if (b.type === 'followUp') {
             if (b.id) {
                 const old = await db.followUp.findUnique({
+                    select: { salesperson: true, },
                     where: { followUpId: b.id }
                 });
 
@@ -231,16 +183,29 @@ export async function POST(req: Request) {
                 remarks: d.remarks
             };
 
-            const row = await db.transaction.create({
-                data: {
-                    ...payload,
-                    transactionId: `TXN-${Date.now()}`
+            if (b.id) {
+                const old = await db.transaction.findUnique({
+                    where: { transactionId: b.id }, select: { salesperson: true }
+                });
+                if (!old || !canSeeSalesperson(u, old.salesperson)) {
+                    return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
                 }
-            });
+            }
+            const row = b.id
+                ? await db.transaction.update({
+                    where: { transactionId: b.id, ...(u.role === 'Salesperson' && {
+                        salesperson: { equals: u.fullName, mode: 'insensitive' as const }
+                    }) },
+                    data: payload, select: { transactionId: true }
+                })
+                : await db.transaction.create({
+                    data: { ...payload, transactionId: `TXN-${Date.now()}` },
+                    select: { transactionId: true }
+                });
 
             await audit(
                 u,
-                'TRANSACTION_CREATED',
+                b.id ? 'TRANSACTION_UPDATED' : 'TRANSACTION_CREATED',
                 'Success',
                 row.transactionId
             );
@@ -249,11 +214,13 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: true });
 
     } catch (e) {
-        console.error('Record POST error:', e);
+        if (e instanceof Error && ['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED', 'UNAUTHORIZED'].includes(e.message))
+            return NextResponse.json({ message: 'Access denied.' }, { status: e.message === 'UNAUTHORIZED' ? 401 : 403 });
+        console.error('Record POST error:');
 
         return NextResponse.json(
             {
-                message: e instanceof Error ? e.message : 'Save failed'
+                message: 'Unable to save record. Check the fields and try again.'
             },
             { status: 400 }
         );
@@ -274,6 +241,7 @@ export async function PATCH(req: Request) {
         // LEAD STAGE CHANGE
         if (b.type === 'lead') {
             const old = await db.lead.findUnique({
+                select: { salesperson: true, stage: true },
                 where: { leadId: b.id }
             });
 
@@ -298,7 +266,7 @@ export async function PATCH(req: Request) {
                 }
             });
 
-            await syncLeadFollowUp(updatedLead);
+            await syncLeadFollowUp(updatedLead, db);
 
             await audit(
                 u,
@@ -310,6 +278,7 @@ export async function PATCH(req: Request) {
         // FOLLOW-UP UPDATE
         } else {
             const old = await db.followUp.findUnique({
+                select: { salesperson: true, },
                 where: { followUpId: b.id }
             });
 
@@ -342,7 +311,9 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ success: true });
 
     } catch (e) {
-        console.error('Record PATCH error:', e);
+        if (e instanceof Error && ['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED', 'UNAUTHORIZED'].includes(e.message))
+            return NextResponse.json({ message: 'Access denied.' }, { status: e.message === 'UNAUTHORIZED' ? 401 : 403 });
+        console.error('Record PATCH error:');
 
         return NextResponse.json(
             { message: 'Update failed' },
@@ -362,6 +333,7 @@ export async function DELETE(req: Request) {
 
         if (type === 'lead') {
             const x = await db.lead.findUnique({
+                select: { salesperson: true, stage: true },
                 where: { leadId: id }
             });
 
@@ -398,6 +370,7 @@ export async function DELETE(req: Request) {
 
         } else if (type === 'followUp') {
             const x = await db.followUp.findUnique({
+                select: { salesperson: true, },
                 where: { followUpId: id }
             });
 
@@ -429,7 +402,9 @@ export async function DELETE(req: Request) {
         return NextResponse.json({ success: true });
 
     } catch (e) {
-        console.error('Record DELETE error:', e);
+        if (e instanceof Error && ['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED', 'UNAUTHORIZED'].includes(e.message))
+            return NextResponse.json({ message: 'Access denied.' }, { status: e.message === 'UNAUTHORIZED' ? 401 : 403 });
+        console.error('Record DELETE error:');
 
         return NextResponse.json(
             { message: 'Delete failed' },

@@ -8,7 +8,7 @@ const pageSchema = z.coerce.number().int().min(1).max(100000);
 
 export async function GET(request: Request) {
   try {
-    await requireUser(['Super Admin']);
+    const actor = await requireUser(['Super Admin'], 'administration');
 
     const parsedPage = pageSchema.safeParse(
       new URL(request.url).searchParams.get('page') ?? '1'
@@ -23,6 +23,7 @@ export async function GET(request: Request) {
     const page = parsedPage.data;
     const [logs, total] = await Promise.all([
       db.activityLog.findMany({
+        select: { timestamp:true, username:true, role:true, eventType:true, actionStatus:true, details:true },
         skip: (page - 1) * pageSize,
         take: pageSize,
         orderBy: { timestamp: 'desc' },
@@ -30,7 +31,11 @@ export async function GET(request: Request) {
       db.activityLog.count(),
     ]);
 
-    return NextResponse.json({ success: true, logs, page, pageSize, total });
+    if ((await requireUser(['Super Admin'], 'administration')).id !== actor.id) throw Error('FORBIDDEN');
+    const safe = logs.map(row => row.eventType.startsWith('WHOLESALER')
+      ? { ...row, details: null } : row);
+    return NextResponse.json({ success: true, logs: safe, page, pageSize, total },
+      { headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'UNAUTHORIZED' || message === 'FORBIDDEN') {
@@ -40,7 +45,7 @@ export async function GET(request: Request) {
       );
     }
 
-    console.error('Activity logs API GET error:', error);
+    console.error('Activity logs API GET error:');
     return NextResponse.json(
       { success: false, message: 'Unable to load activity logs.' },
       { status: 500 }
