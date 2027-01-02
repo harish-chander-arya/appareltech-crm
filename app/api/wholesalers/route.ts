@@ -50,9 +50,11 @@ const correction = z.discriminatedUnion('action', [
 
 async function rebuildLedger(tx: Prisma.TransactionClient, wholesalerId: string) {
   const dispatches = await tx.wholesalerDispatch.findMany({
+    select: { id: true, totalAmount: true },
     where: { wholesalerId }, orderBy: [{ dispatchDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
   const payments = await tx.wholesalerPayment.findMany({
+    select: { id: true, amount: true },
     where: { wholesalerId }, orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
   const rows = allocateFIFO(
@@ -72,15 +74,46 @@ export async function GET() {
       : {};
     const accounts = await db.wholesaler.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        wholesalerId: true,
+        name: true,
+        mobile: true,
+        address: true,
+        salesperson: true,
+        notes: true,
+        active: true,
+        createdAt: true,
+        updatedAt: true,
         dispatches: {
-          include: { allocations: true },
+          select: {
+            id: true,
+            dispatchId: true,
+            wholesalerId: true,
+            dispatchDate: true,
+            invoiceNumber: true,
+            description: true,
+            totalAmount: true,
+            notes: true,
+            createdAt: true,
+            allocations: { select: { amount: true } },
+          },
           orderBy: [{ dispatchDate: 'desc' }, { createdAt: 'desc' }],
         },
         payments: {
-          include: {
+          select: {
+            id: true,
+            paymentId: true,
+            wholesalerId: true,
+            paymentDate: true,
+            amount: true,
+            paymentMode: true,
+            reference: true,
+            notes: true,
+            createdAt: true,
             allocations: {
-              include: {
+              select: {
+                amount: true,
                 dispatch: {
                   select: { dispatchId: true, invoiceNumber: true },
                 },
@@ -198,10 +231,10 @@ export async function POST(req: Request) {
         if (input.action === 'deleteDispatch' || input.action === 'deletePayment') {
           const match = { ...where, id: input.id };
           if (input.action === 'deleteDispatch') {
-            const old = await tx.wholesalerDispatch.delete({ where: match });
+            const old = await tx.wholesalerDispatch.delete({ where: match, select: { dispatchId: true, totalAmount: true } });
             details += ' ' + old.dispatchId + ' INR ' + old.totalAmount;
           } else {
-            const old = await tx.wholesalerPayment.delete({ where: match });
+            const old = await tx.wholesalerPayment.delete({ where: match, select: { paymentId: true, amount: true } });
             details += ' ' + old.paymentId + ' INR ' + old.amount;
           }
         } else if (input.action === 'createDispatch' || input.action === 'editDispatch') {
@@ -211,8 +244,8 @@ export async function POST(req: Request) {
             totalAmount: fromPaise(toPaise(input.totalAmount)), notes: input.notes || null,
           };
           const dispatch = input.action === 'createDispatch'
-            ? await tx.wholesalerDispatch.create({ data: { ...where, ...data, dispatchId: makeId('DSP') } })
-            : await tx.wholesalerDispatch.update({ where: { ...where, id: input.id }, data });
+            ? await tx.wholesalerDispatch.create({ data: { ...where, ...data, dispatchId: makeId('DSP') }, select: { dispatchId: true, totalAmount: true } })
+            : await tx.wholesalerDispatch.update({ where: { ...where, id: input.id }, data, select: { dispatchId: true, totalAmount: true } });
           details += ' ' + dispatch.dispatchId + ' INR ' + dispatch.totalAmount;
           result = { dispatch };
         } else if (input.action === 'receivePayment' || input.action === 'editPayment') {
@@ -222,8 +255,8 @@ export async function POST(req: Request) {
             reference: input.reference || null, notes: input.notes || null,
           };
           const payment = input.action === 'receivePayment'
-            ? await tx.wholesalerPayment.create({ data: { ...where, ...data, paymentId: makeId('PAY') } })
-            : await tx.wholesalerPayment.update({ where: { ...where, id: input.id }, data });
+            ? await tx.wholesalerPayment.create({ data: { ...where, ...data, paymentId: makeId('PAY') }, select: { paymentId: true, amount: true } })
+            : await tx.wholesalerPayment.update({ where: { ...where, id: input.id }, data, select: { paymentId: true, amount: true } });
           details += ' ' + payment.paymentId + ' INR ' + payment.amount;
           result = { payment };
         }
